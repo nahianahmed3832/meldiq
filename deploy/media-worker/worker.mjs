@@ -1,3 +1,4 @@
+import { deliveryUrl } from "./deliveryOrigin.mjs";
 import { FIXTURE, readFixture } from "./fixture.mjs";
 
 // The API issues a presigned request only after checking current membership,
@@ -61,7 +62,8 @@ export async function deliver(request, env, fetcher = fetch) {
       if (request.headers.has(key)) forward.set(key,request.headers.get(key));
     }
     if (!range) forward.delete('range');
-    const response = await fetcher(signed.href,{...options,method:request.method,headers:forward,signal:request.signal});
+    // Authorize every request; the CDN forwards each SigV4 request without caching.
+    const response = await fetcher(deliveryUrl(signed.href,env).href,{...options,method:request.method,headers:forward,signal:request.signal});
     if (![200,206,304,412,416].includes(response.status)) {
       await response.body?.cancel();
       return finish(response.status===404 ? 404 : 502);

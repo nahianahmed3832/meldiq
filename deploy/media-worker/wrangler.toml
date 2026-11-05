@@ -6,3 +6,8 @@ preview_urls = false
 routes = [{ pattern = "media.meldiq.app", custom_domain = true }]
 [observability]
 enabled = false
+
+[vars]
+S3_ORIGIN = "https://griipbuddy-orbit-media-fra-914016532802.s3.eu-central-1.amazonaws.com"
+S3_PREFIX = "orbit/"
+MEDIA_CDN_ORIGIN = "https://d2ktfll6t86wcm.cloudfront.net"
