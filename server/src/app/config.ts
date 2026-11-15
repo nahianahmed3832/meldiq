@@ -45,8 +45,25 @@ function intFrom(env: NodeJS.ProcessEnv, name: string, def: number): number {
 
 const productionEnvironment = (env: NodeJS.ProcessEnv) => env.APP_ENV?.trim() === "production" || env.NODE_ENV?.trim() === "production";
 
+export interface BotTeamDirectMessages {
+  communityId: string;
+  botId: string;
+  ownerId: string;
+}
+
+function botTeamDirectMessages(value: string | undefined): BotTeamDirectMessages | null {
+  const binding = value?.trim();
+  if (!binding) return null;
+  const match = /^(o_[A-Za-z0-9_-]{22}):(u_[A-Za-z0-9_-]{22}):(u_[A-Za-z0-9_-]{22})$/.exec(binding);
+  if (!match || match[2] === match[3]) throw new Error("BOT_TEAM_DIRECT_MESSAGES must be community_id:bot_id:owner_id");
+  const [, communityId, botId, ownerId] = match;
+  return { communityId, botId, ownerId };
+}
+
 export interface Config {
   botEventWebhooks: BotWebhookConfig | null;
+  /** One operator-authorized bot, limited to its current community and owner. Disabled by default. */
+  botTeamDirectMessages: BotTeamDirectMessages | null;
   socialAuth: SocialConfig | null;
   host: string;
   port: number;
@@ -652,6 +669,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     communityBots: switchedOn(env.COMMUNITY_BOTS),
     botEventWebhooks: botWebhookConfig(env),
+    botTeamDirectMessages: botTeamDirectMessages(env.BOT_TEAM_DIRECT_MESSAGES),
     youtubeApiKey: env.YOUTUBE_API_KEY?.trim() || null,
     discovery: {
       enabled: switchedOn(env.DISCOVERY),

@@ -228,14 +228,15 @@ export default async function botRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get("/v2/bot/me", bot(120), async (req) => svc.api.self(theBot(req)));
   app.post("/v2/bot/users/:userId/dm", bot(30), async (req) => {
     const actor = theBot(req);
-    const conversationId = svc.directMessages.conversation(
+    const body = parse(BotMessageBody, req.body);
+    const conversationId = await svc.directMessages.conversation(
       actor,
       parse(BotDmUserParams, req.params).userId,
     );
     const sent = await svc.api.send(
       actor,
       conversationId,
-      parse(BotMessageBody, req.body),
+      body,
       req.log,
     );
     return { ...sent, conversationId };

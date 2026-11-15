@@ -11,10 +11,16 @@ import {
   closeBotDirectConversation,
 } from "../messaging/index.js";
 import { notifyConversation } from "../organizations/index.js";
+import type { BotTeamDirectMessages } from "../../app/config.js";
 import type { BotService } from "./service.js";
 import type { Bot } from "./store.js";
 
 export const BOT_DM_NOTICE_VERSION = "bot-dm-2026-11-05";
+const TEAM_DM_NOTICE_PREFIX = "bot-team-dm-v1:";
+const teamNotice = ({ communityId, ownerId }: BotTeamDirectMessages) =>
+  `${TEAM_DM_NOTICE_PREFIX}${communityId}:${ownerId}`;
+// Old servers only accept the nonnegative revision used for personal consent, so team grants fail closed on rollback.
+const teamManifestRev = (rev: number) => -rev - 1;
 type Consent = {
   bot_id: string;
   user_id: string;
@@ -26,7 +32,7 @@ type Consent = {
   approved_at: number;
 };
 
-/** Recipient-controlled personal consent. Community approvals can never authorize outreach to a person. */
+/** Personal consent and the separately configured team bot authorization. */
 export class BotDirectMessages {
   constructor(private readonly bots: BotService) {}
   private supported() {
@@ -43,6 +49,35 @@ export class BotDirectMessages {
       user_id: userId,
     });
   }
+  private teamScope(botId: string, userId: string) {
+    const { ctx } = this.bots;
+    const scope = ctx.config.botTeamDirectMessages;
+    if (!scope || scope.botId !== botId) return null;
+    const { communityId, ownerId } = scope;
+    const owner = ctx.ws.get<{ active: number; owner_id: string }>(
+      "bot_credential_revisions",
+      { bot_id: botId },
+    );
+    if (
+      owner?.active !== 1 ||
+      owner.owner_id !== ownerId ||
+      ctx.authz.orgRole(communityId, ownerId) !== "OWNER" ||
+      !availableUser(ctx, ownerId)
+    ) return null;
+    const botRole = ctx.authz.orgRole(communityId, botId);
+    const userRole = ctx.authz.orgRole(communityId, userId);
+    if (!botRole || botRole === "GUEST" || !userRole || userRole === "GUEST") return null;
+    if (
+      availableUser(ctx, userId)?.home_server_id !== null ||
+      isSynthetic(ctx.identity, ownerId) !== isSynthetic(ctx.identity, userId)
+    ) return null;
+    return scope;
+  }
+  private teamAllowed(row: Consent): boolean {
+    if (!row.notice_version.startsWith(TEAM_DM_NOTICE_PREFIX)) return true;
+    const scope = this.teamScope(row.bot_id, row.user_id);
+    return scope !== null && row.notice_version === teamNotice(scope);
+  }
   private allowed(row: Consent): boolean {
     const { ctx, permissions } = this.bots;
     const manifest = permissions.manifest(row.bot_id);
@@ -50,15 +85,19 @@ export class BotDirectMessages {
       "bot_credential_revisions",
       { bot_id: row.bot_id },
     );
+    const expectedRev = row.notice_version.startsWith(TEAM_DM_NOTICE_PREFIX)
+      ? teamManifestRev(manifest.rev)
+      : manifest.rev;
     return (
       row.enabled === 1 &&
-      row.manifest_rev === manifest.rev &&
+      row.manifest_rev === expectedRev &&
       manifest.permissions.includes("direct_messages") &&
       credential?.active === 1 &&
       isSynthetic(ctx.identity, credential.owner_id) ===
         isSynthetic(ctx.identity, row.user_id) &&
       !!availableUser(ctx, row.user_id) &&
-      !blockedEitherWay(ctx, row.bot_id, row.user_id)
+      !blockedEitherWay(ctx, row.bot_id, row.user_id) &&
+      this.teamAllowed(row)
     );
   }
   grants(botId: string) {
@@ -105,7 +144,12 @@ export class BotDirectMessages {
         user_id: userId,
         bot_id: botId,
       });
-      if (!row || row.enabled !== 1) return;
+      if (!row) {
+        const scope = this.teamScope(botId, userId);
+        if (scope) w.insert("bot_dm_consents", this.teamRow(scope, userId, null));
+        return;
+      }
+      if (row.enabled !== 1) return;
       w.update(
         "bot_dm_consents",
         { user_id: userId, bot_id: botId },
@@ -205,7 +249,7 @@ export class BotDirectMessages {
         conversation = newId("c");
         createBotDirectConversation(w, conversation, botId, userId, at);
       }
-      if (prior || body.enabled) {
+      if (prior || body.enabled || this.teamScope(botId, userId)) {
         const row = {
           bot_id: botId,
           user_id: userId,
@@ -230,8 +274,73 @@ export class BotDirectMessages {
     });
     return this.review(userId, botId);
   }
-  conversation(bot: Bot, userId: string) {
-    const row = this.row(userId, bot.id);
+  private teamRow(scope: BotTeamDirectMessages, userId: string, conversationId: string | null): Consent {
+    return {
+      bot_id: scope.botId,
+      user_id: userId,
+      conversation_id: conversationId,
+      enabled: conversationId === null ? 0 : 1,
+      manifest_rev: teamManifestRev(this.bots.permissions.manifest(scope.botId).rev),
+      notice_version: teamNotice(scope),
+      rev: 1,
+      approved_at: this.bots.clock(),
+    };
+  }
+  private shouldRefreshTeamGrant(
+    row: Consent | undefined,
+    scope: BotTeamDirectMessages,
+    manifestRev: number,
+  ): boolean {
+    return !row || (
+      row.enabled === 1 &&
+      row.notice_version === teamNotice(scope) &&
+      row.manifest_rev !== teamManifestRev(manifestRev)
+    );
+  }
+  async conversation(bot: Bot, userId: string) {
+    let row = this.row(userId, bot.id);
+    const { ctx, permissions } = this.bots;
+    const scope = ctx.postgres ? this.teamScope(bot.id, userId) : null;
+    if (scope && this.shouldRefreshTeamGrant(row, scope, permissions.manifest(bot.id).rev)) {
+      const opened = await ctx.ws.write((w) => {
+        const prior = this.row(userId, bot.id);
+        const current = this.teamScope(bot.id, userId);
+        const manifest = permissions.manifest(bot.id);
+        if (
+          !current ||
+          bot.ownerId !== current.ownerId ||
+          !permissions.currentCredential(bot.id, bot.tokenHash) ||
+          !this.shouldRefreshTeamGrant(prior, current, manifest.rev)
+        ) return { row: prior };
+        if (prior) {
+          const updated = { ...prior, manifest_rev: teamManifestRev(manifest.rev), rev: prior.rev + 1 };
+          if (!this.allowed(updated)) return { row: prior };
+          w.update(
+            "bot_dm_consents",
+            { bot_id: bot.id, user_id: userId },
+            { manifest_rev: updated.manifest_rev, rev: updated.rev },
+          );
+          return { row: updated };
+        }
+        const conversationId = newId("c");
+        const candidate = this.teamRow(current, userId, conversationId);
+        if (!this.allowed(candidate)) return { row: prior };
+        createBotDirectConversation(w, conversationId, bot.id, userId, candidate.approved_at);
+        w.insert("bot_dm_consents", candidate);
+        return { row: candidate, communityId: current.communityId };
+      });
+      row = opened.row;
+      if (opened.communityId && row?.conversation_id) {
+        notifyConversation(ctx, row.conversation_id);
+        this.bots.events.invalidate(bot.id);
+        ctx.audit({
+          actorId: bot.id,
+          orgId: opened.communityId,
+          action: "bot.dm.team_opened",
+          target: userId,
+        });
+      }
+    }
     if (!row?.conversation_id)
       throw notFound("Direct messages are unavailable");
     this.require(bot, row.conversation_id);
