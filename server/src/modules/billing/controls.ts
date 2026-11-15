@@ -1,12 +1,11 @@
 import type { Rows } from "../../infrastructure/database/rows/index.js";
 import { ApiError } from "../../shared/errors.js";
 import type { MojoEnforce } from "./mojo.js";
-import { CATALOG_VERSION, GB, PLAN_KEYS, PLAN_PERKS, type PlanKey, type PlanPerks, SCREEN_PRESETS, type ScreenPresetId, SPARK_LEVELS, type SparkLevel } from "./perks.js";
+import { CATALOG_VERSION, GB, PLAN_KEYS, PLAN_PERKS, type PlanKey, type PlanPerks, SPARK_LEVELS, type SparkLevel } from "./perks.js";
 
 /**
  * Meldiq Mojo run from the Platform Admin Console (docs/MOJO.md › Running Mojo from the console): whether plan limits
- * are enforced (overriding MOJO_ENFORCE), and operators' changes to the numbers in perks.ts: the numeric limits and
- * each plan's screen-share ceiling (one preset, which covers every smaller one). Names and badges can't change. The
+ * are enforced (overriding MOJO_ENFORCE), and operators' changes to the numeric limits in perks.ts. The
  * list price changes only with the plan's price (platformAdmin/mojo.ts › setPrices: Stripe and the catalog together),
  * never through [MojoControls.save] alone. A key an operator never set keeps the built-in value, so perks.ts stays the
  * reference. Every read is one in-memory row lookup.
@@ -16,7 +15,7 @@ export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];
 export const LEVEL_LIMIT_KEYS = ["sparks", "emojiSlots", "stickerSlots", "uploadBytes", "voiceKbps"] as const;
 export type LevelLimitKey = (typeof LEVEL_LIMIT_KEYS)[number];
 
-export type PlanOverride = Partial<Record<PlanLimitKey | "listPriceMinor", number>> & { screen?: ScreenPresetId };
+export type PlanOverride = Partial<Record<PlanLimitKey | "listPriceMinor", number>> & { screen?: string };
 export type PlanOverrides = Partial<Record<PlanKey, PlanOverride>>;
 export type LevelOverrides = Partial<Record<"1" | "2" | "3", Partial<Record<LevelLimitKey, number>>>>;
 
@@ -58,12 +57,20 @@ const parse = <T>(text: string | undefined): T => {
   }
 };
 
+/** Discard retired screen overrides from persisted controls and earlier console versions. */
+function withoutScreenOverrides(overrides: PlanOverrides): PlanOverrides {
+  return Object.fromEntries(Object.entries(overrides).map(([plan, values]) => {
+    const { screen: _screen, ...limits } = values ?? {};
+    return [plan, limits];
+  }));
+}
+
 /** The plans with [o] applied over perks.ts. */
 export function plansWith(o: PlanOverrides): Record<PlanKey, PlanPerks> {
   return Object.fromEntries(
     PLAN_KEYS.map((k) => {
-      const { screen, ...numbers } = o[k] ?? {};
-      return [k, { ...PLAN_PERKS[k], ...numbers, listPriceMinor: k === "plus" ? PLAN_PERKS.plus.listPriceMinor : k === "free" ? 0 : (numbers.listPriceMinor ?? PLAN_PERKS[k].listPriceMinor), uploadBytes: Math.min(numbers.uploadBytes ?? PLAN_PERKS[k].uploadBytes, GB), ...(screen ? { screen: [screen] } : {}) }];
+      const { screen: _screen, ...numbers } = o[k] ?? {};
+      return [k, { ...PLAN_PERKS[k], ...numbers, listPriceMinor: k === "plus" ? PLAN_PERKS.plus.listPriceMinor : k === "free" ? 0 : (numbers.listPriceMinor ?? PLAN_PERKS[k].listPriceMinor), uploadBytes: Math.min(numbers.uploadBytes ?? PLAN_PERKS[k].uploadBytes, GB) }];
     }),
   ) as Record<PlanKey, PlanPerks>;
 }
@@ -71,9 +78,6 @@ export function plansWith(o: PlanOverrides): Record<PlanKey, PlanPerks> {
 /** Bounds on a plan's list price, in US cents a month (Stripe's smallest USD charge is 50 cents). */
 export const PRICE_BOUNDS = { min: 50, max: 99_99 } as const;
 
-const isScreenPreset = (id: unknown): id is ScreenPresetId => typeof id === "string" && Object.hasOwn(SCREEN_PRESETS, id);
-/** A preset's size for comparing plans: pixels × frames. */
-const presetWeight = (id: ScreenPresetId) => SCREEN_PRESETS[id].width * SCREEN_PRESETS[id].height * SCREEN_PRESETS[id].fps;
 const COMPARED = ["messageChars", "uploadBytes", "customItems", "bots", "sparks"] as const;
 
 /** The Spark levels with [o] applied over perks.ts (level 0 never changes: it's a server without Sparks). */
@@ -93,9 +97,8 @@ export function checkOverrides(plans: PlanOverrides, levels: LevelOverrides): vo
   };
   for (const [plan, values] of Object.entries(plans)) {
     for (const [k, v] of Object.entries(values ?? {})) {
-      if (k === "screen") {
-        if (!isScreenPreset(v)) throw new ApiError(400, "invalid_policy", `${plan}: screen must be one of ${Object.keys(SCREEN_PRESETS).join(", ")}`);
-      } else if (k === "listPriceMinor") {
+      if (k === "screen") continue;
+      if (k === "listPriceMinor") {
         const cents = v as number;
         if (plan === "free" ? cents !== 0 : !Number.isInteger(cents) || cents < PRICE_BOUNDS.min || cents > PRICE_BOUNDS.max) {
           throw new ApiError(400, "invalid_policy", plan === "free" ? "Free costs nothing" : `${plan}: the price must be from ${PRICE_BOUNDS.min} to ${PRICE_BOUNDS.max} cents`);
@@ -110,7 +113,6 @@ export function checkOverrides(plans: PlanOverrides, levels: LevelOverrides): vo
     for (const key of COMPARED) {
       if (hi[key] < lo[key]) throw new ApiError(400, "invalid_policy", `${hi.name} can't have less ${key} than ${lo.name} (${hi[key]} < ${lo[key]})`);
     }
-    if (presetWeight(hi.screen.at(-1)!) < presetWeight(lo.screen.at(-1)!)) throw new ApiError(400, "invalid_policy", `${hi.name} can't have a smaller screen share than ${lo.name}`);
     if (lower !== "free" && hi.listPriceMinor <= lo.listPriceMinor) throw new ApiError(400, "invalid_policy", `${hi.name} must cost more than ${lo.name}`);
   }
   for (const [level, values] of Object.entries(levels)) for (const [k, v] of Object.entries(values ?? {})) bound(k as LevelLimitKey, v, `Level ${level}`);
@@ -126,7 +128,7 @@ export class MojoControls {
   state(): MojoControlsState {
     const row = this.rows.get<ControlsRow>("mojo_controls", { id: 1 });
     if (!row) return { enforce: null, plans: {}, levels: {}, updatedBy: null, updatedAt: null };
-    return { enforce: row.enforce, plans: parse<PlanOverrides>(row.plans), levels: parse<LevelOverrides>(row.levels), updatedBy: row.updated_by, updatedAt: row.updated_at };
+    return { enforce: row.enforce, plans: withoutScreenOverrides(parse<PlanOverrides>(row.plans)), levels: parse<LevelOverrides>(row.levels), updatedBy: row.updated_by, updatedAt: row.updated_at };
   }
 
   plans(): Record<PlanKey, PlanPerks> {
@@ -151,7 +153,7 @@ export class MojoControls {
   async save(next: { enforce: MojoEnforce | null; plans: PlanOverrides; levels: LevelOverrides }, actor: string, t: number): Promise<MojoControlsState> {
     checkOverrides(next.plans, next.levels);
     const before = this.state();
-    const row = { id: 1, enforce: next.enforce, plans: JSON.stringify(next.plans), levels: JSON.stringify(next.levels), updated_by: actor, updated_at: t };
+    const row = { id: 1, enforce: next.enforce, plans: JSON.stringify(withoutScreenOverrides(next.plans)), levels: JSON.stringify(next.levels), updated_by: actor, updated_at: t };
     await this.rows.write((w) => w.upsert("mojo_controls", row, "replace"));
     return before;
   }

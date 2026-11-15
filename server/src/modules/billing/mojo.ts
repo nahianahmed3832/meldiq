@@ -4,6 +4,7 @@ import { newId } from "../../shared/utilities/util.js";
 import {
   isPlanKey,
   PLAN_KEYS,
+  PLAN_PERKS,
   PLAN_RANK,
   type PlanKey,
   type PlanPerks,
@@ -11,7 +12,6 @@ import {
   SPARK_PLAN_KEY,
   sparkLevelIn,
   type SparkLevel,
-  unionPresets,
 } from "./perks.js";
 import type { Billing } from "./service.js";
 
@@ -233,11 +233,9 @@ export class Mojo {
     return Math.max(personal, server);
   }
 
-  /** Screen-share ceilings [userId] may use in [orgId]: their plan's and the server level's together. */
-  screenPresets(userId: string, orgId: string | null, t = this.clock()): ScreenPresetId[] {
-    // Not enforced: every preset, as before plans existed.
-    if (!this.enforced()) return unionPresets(this.billing.mojoControls.plans().plus.screen, ["720p30", "720p60", "1080p30"]);
-    return unionPresets(this.perksOf(userId, t).screen, this.levelOf(orgId, t).screen);
+  /** Screen sharing uses the caller's personal plan ceiling. */
+  screenPresets(userId: string, t = this.clock()): ScreenPresetId[] {
+    return [...PLAN_PERKS[this.planOf(userId, t)].screen];
   }
 
   voiceKbps(orgId: string | null, t = this.clock()): number {

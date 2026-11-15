@@ -251,15 +251,15 @@ describe("the trial program in the console", () => {
       expect((await controls()).enforce.console).toBe("on");
     });
 
-    it("edit bots and the screen-share ceiling, but never a higher plan below a lower one", async () => {
+    it("edit numeric perks and discard obsolete screen-share overrides", async () => {
       const r = await save({ enforce: "on", plans: { go: { bots: 5, screen: "1440p30" } } });
       expect(r.status).toBe(200);
-      expect(r.body.plans.find((p: any) => p.key === "go")).toMatchObject({ bots: 5, screen: ["1440p30"] });
+      expect(r.body.plans.find((p: any) => p.key === "go")).toMatchObject({ bots: 5, screen: ["720p60"] });
       expect(h.ctx.mojo.limitsOf("u_nobody")).toMatchObject({ key: "free", bots: 2, screen: ["720p60"] });
       // Go above Plus, Free above Go, a screen preset that doesn't exist, a bot count out of bounds.
       expect((await save({ plans: { go: { bots: 11 } } })).status).toBe(400);
       expect((await save({ plans: { free: { messageChars: 4500 } } })).status).toBe(400);
-      expect((await save({ plans: { plus: { screen: "1080p30" } } })).status).toBe(400);
+      expect((await save({ plans: { plus: { screen: "1080p30" } } })).body.plans.find((p: any) => p.key === "plus").screen).toEqual(["1080p60"]);
       expect((await save({ plans: { go: { screen: "4k120" } } })).status).toBe(400);
       expect((await save({ plans: { plus: { bots: 101 } } })).status).toBe(400);
       expect((await save({ plans: { plus: { listPriceMinor: 1 } } })).status).toBe(400);

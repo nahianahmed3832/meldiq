@@ -309,7 +309,7 @@ export function callActions(ctx: AppContext) {
       canPublish: canSpeak,
     });
     const org = conv?.org_id ?? null;
-    const screen = ctx.mojo.screenPresets(userId, org).map((id) => {
+    const screen = ctx.mojo.screenPresets(userId).map((id) => {
       const p = SCREEN_PRESETS[id];
       return { id, width: p.width, height: p.height, fps: p.fps };
     });
@@ -675,7 +675,7 @@ export default async function callRoutes(app: FastifyInstance, ctx: AppContext) 
       const w = Number(event.track?.width ?? 0);
       const hgt = Number(event.track?.height ?? 0);
       if (event.event === "track_published" && pUser && w > 0 && hgt > 0 && event.track?.sid) {
-        const allowed = ctx.mojo.screenPresets(pUser, authz.conversation(c.conversation_id)?.org_id ?? null);
+        const allowed = ctx.mojo.screenPresets(pUser);
         if (!screenAllows(allowed, w, hgt, null)) {
           const r = await ctx.livekit.muteTrack(roomName, identity, event.track.sid);
           ctx.log.info({ callId: c.id, width: w, height: hgt, result: r }, "call: screen share above the plan muted");

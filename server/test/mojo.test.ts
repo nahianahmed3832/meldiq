@@ -3,7 +3,7 @@ import Stripe from "stripe";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { addMonths } from "../src/modules/billing/gifts.js";
 import { Mojo } from "../src/modules/billing/mojo.js";
-import { ciphertextCeilingB64, MB, PLAN_PERKS, screenAllows, sparkLevel, unionPresets } from "../src/modules/billing/perks.js";
+import { ciphertextCeilingB64, MB, PLAN_PERKS, screenAllows, sparkLevel } from "../src/modules/billing/perks.js";
 import { STRIPE_SIGNATURE_HEADER, StripeProvider, type StripeApi } from "../src/modules/billing/providers/stripe.js";
 import { MAX_CIPHERTEXT_B64 } from "../src/shared/contracts/http/messaging.js";
 import { MojoCatalog, MojoMe, OrgSparks } from "../src/shared/contracts/http/mojo.js";
@@ -156,10 +156,12 @@ describe("Meldiq Plus", () => {
       expect(c.spark.levels.map((l: any) => [l.level, l.sparks, l.emojiSlots, l.uploadBytes, l.voiceKbps, l.screen])).toEqual([
         [0, 0, 50, null, 48, []],
         // The owner's thresholds (2026-10-28): 2, 5 and 8 active Sparks in total.
-        [1, 2, 100, 50 * MB, 128, ["720p30"]],
-        [2, 5, 200, 200 * MB, 256, ["1080p60"]],
-        [3, 8, 500, 1000 * MB, 384, ["1080p60", "1440p30"]],
+        [1, 2, 100, 50 * MB, 128, []],
+        [2, 5, 200, 200 * MB, 256, []],
+        [3, 8, 500, 1000 * MB, 384, []],
       ]);
+      expect(c.plans.map((p: any) => p.screen)).toEqual([["720p60"], ["1080p60"]]);
+      expect(c.screenPresets.map((p: any) => p.id)).toEqual(["720p60", "1080p60"]);
       expect(c.onSale).toEqual({ mode: "test", go: null, plus: { currency: "USD", amountMinor: 499 }, spark: { currency: "USD", amountMinor: 299 }, gifts: true, botsPlus: null });
     });
 
@@ -171,17 +173,16 @@ describe("Meldiq Plus", () => {
     });
 
     it("works out limits the same way everywhere", () => {
-      expect(screenAllows(["720p30"], 1280, 720, 30)).toBe(true);
-      expect(screenAllows(["720p30"], 1920, 1080, 30)).toBe(false);
-      expect(screenAllows(["720p30"], 1280, 720, 60)).toBe(false);
+      expect(screenAllows(["720p60"], 1280, 720, 60)).toBe(true);
+      expect(screenAllows(["720p60"], 1920, 1080, 30)).toBe(false);
+      expect(screenAllows(["720p60"], 1280, 720, 61)).toBe(false);
       // A portrait phone screen counts its long side as the width.
-      expect(screenAllows(["1080p30"], 1080, 1920, 30)).toBe(true);
-      expect(unionPresets(["720p60", "1080p30"], ["1080p60"])).toEqual(["720p60", "1080p30", "1080p60"]);
+      expect(screenAllows(["1080p60"], 1080, 1920, 60)).toBe(true);
       expect([0, 1, 2, 4, 5, 7, 8, 20].map((n) => sparkLevel(n).level)).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
       expect(ciphertextCeilingB64(PLAN_PERKS.plus.messageChars, MAX_CIPHERTEXT_B64)).toBeLessThanOrEqual(MAX_CIPHERTEXT_B64);
       expect(ciphertextCeilingB64(1000, MAX_CIPHERTEXT_B64)).toBeLessThan(ciphertextCeilingB64(5000, MAX_CIPHERTEXT_B64));
-      // One ceiling per plan (2026-10-30) covers every smaller share: Plus's 2K 60 includes 1080p 60 and 720p 30.
-      expect(screenAllows(["1440p60"], 1920, 1080, 60)).toBe(true);
+      // A ceiling also covers smaller shares.
+      expect(screenAllows(["1080p60"], 1280, 720, 30)).toBe(true);
       expect(screenAllows(["1080p60"], 2560, 1440, 30)).toBe(false);
       expect(new Date(addMonths(Date.UTC(2026, 0, 31), 1)).toISOString().slice(0, 10)).toBe("2026-02-28");
       expect(new Date(addMonths(Date.UTC(2026, 9, 28), 12)).toISOString().slice(0, 10)).toBe("2027-10-28");
@@ -308,10 +309,9 @@ describe("Meldiq Plus", () => {
       expect(h.ctx.mojo.uploadBytes(plus.userId, null)).toBe(1000 * MB);
     });
 
-    it("gives everyone in a boosted server its screen shares and voice, never less than their own plan", () => {
-      expect(h.ctx.mojo.screenPresets(free.userId, null)).toEqual(["720p60"]);
-      expect(h.ctx.mojo.screenPresets(free.userId, orgId)).toEqual(["720p60", "1080p60"]);
-      expect(h.ctx.mojo.screenPresets(plus.userId, null)).toEqual(["1440p60"]);
+    it("keeps personal screen limits and boosted voice limits", () => {
+      expect(h.ctx.mojo.screenPresets(free.userId)).toEqual(["720p60"]);
+      expect(h.ctx.mojo.screenPresets(plus.userId)).toEqual(["1080p60"]);
       expect(h.ctx.mojo.voiceKbps(null)).toBe(48);
     });
   });
