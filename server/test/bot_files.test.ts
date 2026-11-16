@@ -659,5 +659,52 @@ describe.skipIf(!process.env.MELDIQ_TEST_PG_URL)(
       await lab.json("DELETE", `/attachments/uploads/${pending.uploadId}`);
       expect(await lab.h.ctx.files.upload(pending.uploadId)).toBeNull();
     });
+
+    it("handles owner inbox files only in the configured bot DM via direct output upload", async () => {
+      const permissions = ["messages.post", "messages.history", "files.upload", "files.read"];
+      await lab.owner.req("PATCH", `/v2/developer/bots/${lab.bot}`, { public: true });
+      await lab.owner.req("PUT", `/v2/developer/bots/${lab.bot}/permissions`, {
+        permissions: [...permissions, "direct_messages"], rev: 2,
+      });
+      await lab.approve(permissions, 3);
+      const admit = async (user: GriipClient) => {
+        const path = `/v2/bots/${lab.bot}/direct-messages`;
+        const rev = await user.req("GET", path);
+        return user.req("PUT", path, { enabled: true, rev: rev.rev, manifestRev: rev.manifestRev, noticeVersion: rev.noticeVersion });
+      };
+      const ownerInbox = (await admit(lab.owner)).conversationId;
+      const otherInbox = (await admit(lab.member)).conversationId;
+      const file = encrypted();
+      const startBody = (conversationId: string) => ({ conversationId, size: file.bytes.length, sha256: file.ref.sha256 });
+      await lab.json("POST", "/attachments/uploads", startBody(ownerInbox), undefined, 404);
+      lab.h.ctx.config.botTeamDirectMessages = { communityId: lab.org, ownerId: lab.owner.userId, botId: lab.bot };
+      await lab.json("POST", "/attachments/uploads", startBody(otherInbox), undefined, 404);
+      await lab.json("POST", `/attachments?conversationId=${ownerInbox}`, undefined, file.bytes, 403);
+
+      const originalFile = await lab.owner.req("POST", `/v1/attachments?conversationId=${ownerInbox}`, undefined, file.bytes);
+      const originalId = randomUUID();
+      await lab.owner.send(ownerInbox, { type: "text", text: "File to edit", attachments: [{ ...file.ref, id: originalFile.id }] }, "message", originalId);
+      const incoming = await lab.request("GET", `/attachments/${originalFile.id}`);
+      expect(incoming.status).toBe(200);
+      expect(Buffer.from(await incoming.arrayBuffer())).toEqual(file.bytes);
+
+      const start = await lab.json("POST", "/attachments/uploads", startBody(ownerInbox));
+      expect(start.mode).toBe("single");
+      const put = await fetch(start.upload.url, { method: "PUT", headers: start.upload.headers, body: file.bytes, redirect: "error" });
+      expect(put.status).toBe(200);
+      const uploaded = await lab.json("POST", `/attachments/uploads/${start.uploadId}/complete`, {});
+      const reply = await lab.json("POST", `/channels/${ownerInbox}/messages`, {
+        content: "Owner file result", replyTo: originalId, messageId: randomUUID(), attachments: [{ ...file.ref, id: uploaded.id }],
+      });
+      const history = await lab.owner.req("GET", `/v2/conversations/${ownerInbox}/messages`);
+      const delivered = history.messages.find((item: { id: string }) => item.id === reply.messageId);
+      expect(delivered.payload).toMatchObject({ replyTo: originalId, attachments: [{ id: uploaded.id }] });
+      const outbound = await lab.owner.req("GET", `/v1/attachments/${uploaded.id}?proxy=1`);
+      expect(Buffer.from(outbound)).toEqual(file.bytes);
+
+      await lab.approve(["messages.post", "messages.history"], 3);
+      expect((await lab.request("GET", `/attachments/${originalFile.id}`)).status).toBe(403);
+      await lab.json("POST", "/attachments/uploads", startBody(ownerInbox), undefined, 403);
+    });
   },
 );

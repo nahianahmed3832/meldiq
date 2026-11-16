@@ -5,7 +5,7 @@ import {
   type BotDomainAdapter,
 } from "../../shared/contracts/http/botDomainAdapters.js";
 import { isSessionAuthenticationHook } from "../auth/index.js";
-import { notFound } from "../../shared/errors.js";
+import { forbidden, notFound } from "../../shared/errors.js";
 import { perBot, requireBot, theBot } from "./auth.js";
 import { botResourceCommunity } from "../organizations/index.js";
 import { botFileContext } from "../files/index.js";
@@ -26,6 +26,8 @@ async function resourceOrg(
     await ctx.bots.permissions.ensureCredentials(bot);
     await ctx.bots.events.fresh(bot);
     req.botFileAdmission = ctx.bots.files.admission(bot, file.conversationId, adapter.scope as "files.upload" | "files.read", "createdAt" in file ? file.createdAt : undefined);
+    if (adapter.resource === "fileQuery" && ctx.authz.conversation(file.conversationId)?.type === "DM")
+      throw forbidden("Private bot file uploads must use a direct upload session");
     return null;
   }
   if (adapter.resource === "self") return null;

@@ -14,13 +14,11 @@ export class BotFiles {
   ) {
     const ctx = this.bots.ctx;
     const destination = ctx.authz.requireMember(channelId, bot.id);
-    if (
-      destination.type !== "CHANNEL" ||
-      !destination.org_id ||
-      destination.archived_at
-    )
-      throw notFound("No community file destination");
-    const orgId = destination.org_id;
+    if (destination.archived_at) throw notFound("No active file destination");
+    const ownerScope = destination.type === "DM" ? ctx.config.botTeamDirectMessages : null;
+    const ownerInbox = ownerScope?.botId === bot.id && ownerScope.ownerId === bot.ownerId ? ownerScope : null;
+    const orgId = destination.type === "CHANNEL" ? destination.org_id : ownerInbox?.communityId;
+    if (!orgId) throw notFound("No bot file destination");
     const installation = this.bots.permissions.installationIdentity(
       orgId,
       bot.id,
@@ -38,8 +36,16 @@ export class BotFiles {
       )
         throw forbidden("This bot installation changed");
       const conv = ctx.authz.requireMember(channelId, bot.id);
-      if (conv.archived_at || conv.org_id !== orgId)
+      if (conv.archived_at || conv.type !== destination.type)
+        throw notFound("No active file destination");
+      if (ownerInbox) {
+        const owner = ctx.bots.directMessages.require(bot, conv.id);
+        if (ctx.config.botTeamDirectMessages !== ownerInbox || owner.user_id !== ownerInbox.ownerId ||
+            ctx.authz.orgRole(orgId, ownerInbox.ownerId) !== "OWNER")
+          throw notFound("No bot file destination");
+      } else if (conv.org_id !== orgId) {
         throw notFound("No active community file destination");
+      }
       this.bots.permissions.require(bot, orgId, scope);
       if (scope === "files.upload") {
         requireFeature(ctx.platform, "uploads", bot.id);
@@ -47,7 +53,7 @@ export class BotFiles {
           !ctx.authz.canPost(conv, bot.id) ||
           !ctx.authz.canAttach(conv, bot.id)
         )
-          throw forbidden("This bot cannot attach files in this channel");
+          throw forbidden("This bot cannot attach files in this conversation");
       } else {
         const since = ctx.authz.historySince(conv, bot.id);
         if (since !== null && createdAt !== undefined && createdAt < since)
