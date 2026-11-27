@@ -29,6 +29,7 @@ import { serverMessagesRoutes } from "./serverMessages.js";
 import { systemRoutes } from "./system.js";
 import { creatorRoutes } from "./creators.js";
 import { linkedAccountRoutes } from "./linkedAccounts.js";
+import { griipBuddySupportRoutes } from "./griipBuddySupport.js";
 import type { RouteContract } from "./route.js";
 
 export type { RouteContract } from "./route.js";
@@ -72,5 +73,6 @@ export const ROUTE_CONTRACTS: readonly RouteContract[] = [
   ...mojoRoutes,
   ...creatorRoutes,
   ...linkedAccountRoutes,
+  ...griipBuddySupportRoutes,
   ...developerRoutes,
 ];

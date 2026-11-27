@@ -141,6 +141,7 @@ import leaveManyRoutes from "../modules/organizations/leaveMany.js";
 import creatorRoutes from "../modules/accounts/creators/routes.js";
 import { CreatorService, openCreatorStores } from "../modules/accounts/creators/service.js";
 import { LinkedAccountsService, linkedAccountRoutes } from "../modules/linkedAccounts/index.js";
+import supportRoutes, { GRIIPBUDDY_SUPPORT_FEATURE } from "../modules/griipBuddySupport/routes.js";
 import { MemoryOAuthStore, MongoOAuthStore, OAuthService, oauthRoutes } from "../modules/oauth/index.js";
 import { BotService, botRoutes, MemoryBotStore, MongoBotStore } from "../modules/bots/index.js";
 import { ActivityService } from "../modules/accounts/activity/service.js";
@@ -848,6 +849,8 @@ export async function buildApp(
   await app.register(async (scope) => accountRoutes(scope, ctx, ctx.accounts));
   await app.register(async (scope) => socialRoutes(scope, ctx));
   await app.register(async (scope) => billingRoutes(scope, ctx));
+  const support = config.griipBuddySupport;
+  if (support) await app.register(async (scope) => supportRoutes(scope, ctx, support));
   // The Platform Admin Console's /admin/v1 (only with ADMIN_CONSOLE_ORIGIN set; its own sessions, roles and audit).
   await app.register(async scope => operationalUserRoutes(scope, ctx));
   await app.register(async scope => collectibleCommerceUserRoutes(scope, ctx));
@@ -1052,6 +1055,7 @@ export function serverFeatures(config: Config, directUploads = false): string[] 
   if (config.postingTools.tickets) f.push("community-tickets");
   // Community parity batch D (docs/COMMUNITY_PARITY_API.md › Official bots): COMMUNITY_BOTS=off switches it off.
   if (config.communityBots) f.push("community-bots");
+  if (config.griipBuddySupport) f.push(GRIIPBUDDY_SUPPORT_FEATURE);
   // Community parity batch E (docs/COMMUNITY_PARITY_API.md › Discovery): DISCOVERY, COMMUNITY_TEMPLATE_LINKS,
   // BOT_DIRECTORY and DISCOVERY_PROMOTE=off switch each off (Promote also goes with Discovery).
   if (config.discovery.enabled) f.push("discovery-listing");

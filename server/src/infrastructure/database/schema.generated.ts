@@ -3104,6 +3104,70 @@ export const SCHEMA: readonly TableShape[] = [
     autoincrement: false,
   },
   {
+    name: "griipbuddy_support_actions",
+    columns: [
+      {"name":"case_id","type":"TEXT","notNull":true},
+      {"name":"event_id","type":"TEXT","notNull":true},
+      {"name":"agent_id","type":"TEXT","notNull":true},
+      {"name":"fingerprint","type":"TEXT","notNull":true},
+      {"name":"payload","type":"TEXT","notNull":false},
+      {"name":"accepted_at","type":"INTEGER","notNull":true},
+      {"name":"retry_at","type":"INTEGER","notNull":true},
+      {"name":"attempts","type":"INTEGER","notNull":true},
+      {"name":"bridged_at","type":"INTEGER","notNull":false},
+      {"name":"failure_status","type":"INTEGER","notNull":false},
+    ],
+    primaryKey: ["case_id","event_id"],
+    indexes: [
+      {"name":"griipbuddy_support_actions_retry","columns":["retry_at"],"unique":false,"nocase":false,"partialNotNull":null},
+    ],
+    foreignKeys: [
+      {"columns":["case_id"],"table":"griipbuddy_support_cases","references":["id"],"onDelete":"CASCADE"},
+    ],
+    autoincrement: false,
+  },
+  {
+    name: "griipbuddy_support_cases",
+    columns: [
+      {"name":"id","type":"TEXT","notNull":true},
+      {"name":"market_id","type":"TEXT","notNull":true},
+      {"name":"linked_at","type":"INTEGER","notNull":true},
+    ],
+    primaryKey: ["id"],
+    indexes: [],
+    foreignKeys: [],
+    autoincrement: false,
+  },
+  {
+    name: "griipbuddy_support_reads",
+    columns: [
+      {"name":"case_id","type":"TEXT","notNull":true},
+      {"name":"agent_id","type":"TEXT","notNull":true},
+      {"name":"through_sequence","type":"INTEGER","notNull":true},
+    ],
+    primaryKey: ["case_id","agent_id"],
+    indexes: [],
+    foreignKeys: [
+      {"columns":["case_id"],"table":"griipbuddy_support_cases","references":["id"],"onDelete":"CASCADE"},
+    ],
+    autoincrement: false,
+  },
+  {
+    name: "griipbuddy_support_receipts",
+    columns: [
+      {"name":"case_id","type":"TEXT","notNull":true},
+      {"name":"message_id","type":"TEXT","notNull":true},
+      {"name":"received_at","type":"INTEGER","notNull":true},
+      {"name":"message_sequence","type":"INTEGER","notNull":false},
+    ],
+    primaryKey: ["case_id","message_id"],
+    indexes: [],
+    foreignKeys: [
+      {"columns":["case_id"],"table":"griipbuddy_support_cases","references":["id"],"onDelete":"CASCADE"},
+    ],
+    autoincrement: false,
+  },
+  {
     name: "history_accounts",
     columns: [
       {"name":"user_id","type":"TEXT","notNull":true},

@@ -16,6 +16,7 @@ import { type AdminConsoleConfig, adminConsoleConfig } from "../modules/platform
 import { type BillingConfig, billingConfig } from "../modules/billing/config.js";
 import { type MojoEnforce, mojoEnforceFrom } from "../modules/billing/mojo.js";
 import { type LinkedAccountsConfig, linkedAccountsConfig } from "../modules/linkedAccounts/config.js";
+import { type GriipBuddySupportConfig, griipBuddySupportConfig } from "../modules/griipBuddySupport/config.js";
 
 const SEVEN_DAYS_S = 7 * 24 * 3600;
 const MiB = 1024 * 1024;
@@ -278,6 +279,7 @@ export interface Config {
   gifs: GifConfig | null;
   /** API 0.65.0 batch B: Steam, AniList, Last.fm and Trakt on profiles (each off until its keys are set; docs/SETTINGS_PARITY_API.md). */
   linkedAccounts: LinkedAccountsConfig;
+  griipBuddySupport?: GriipBuddySupportConfig | null;
   logLevel: string;
   rateLimitPerMinute: number;
 }
@@ -700,6 +702,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     discord: discordConfig(env),
     gifs: gifConfig(env),
     linkedAccounts: linkedAccountsConfig(env, webOrigins(env.WEB_ORIGINS)),
+    griipBuddySupport: griipBuddySupportConfig(env),
     logLevel: env.LOG_LEVEL ?? "info",
     rateLimitPerMinute: int("RATE_LIMIT_PER_MINUTE", 600),
   };
