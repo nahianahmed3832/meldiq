@@ -284,6 +284,9 @@ private fun MainNav(container: AppContainer, pendingConversation: String?, pendi
         ) {
             composable(Routes.HOME) { com.meldiq.android.ui.screens.community.CommunityHomeScreen(nav) }
             composable(Routes.YOU) { com.meldiq.android.ui.screens.you.YouScreen(nav) }
+            composable(com.meldiq.android.ui.screens.support.GRIIPBUDDY_SUPPORT_ROUTE) {
+                com.meldiq.android.ui.screens.support.GriipBuddySupportScreen(onBack = { nav.popBackStack() })
+            }
             composable(Routes.CHATS) { ChatsScreen(nav, dmRequest) }
             composable(Routes.ACTIVITY) { ActivityFeedScreen(nav) }
             composable(Routes.CALLS) { CallsScreen(nav) }

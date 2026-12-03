@@ -185,6 +185,11 @@ fun YouScreen(nav: NavHostController) {
         // User settings and App settings as plain grouped lists.
         item(key = "profile") { YouCard(me, myName, handle, meUser, myStatus, now, statusFeatures, onProfile = { nav.navigate(Routes.EDIT_PROFILE) }, onStatus = { sheet = YouSheet.StatusMenu }) }
         item(key = "cards") { QuickAccessRow(cards, Modifier.padding(vertical = 8.dp)) }
+        item(key = "griipbuddy-support") {
+            com.meldiq.android.ui.screens.support.GriipBuddySupportShortcut {
+                nav.navigate(com.meldiq.android.ui.screens.support.GRIIPBUDDY_SUPPORT_ROUTE) { launchSingleTop = true }
+            }
+        }
         if (orgs != null && StartRules.visible(settings.setupDismissed, startSteps)) item(key = "start") {
             StartChecklist(startSteps, onHide = { container.settings.update { it.copy(setupDismissed = true) } })
         }

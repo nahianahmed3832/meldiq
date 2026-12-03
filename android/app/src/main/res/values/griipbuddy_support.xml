@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="griip_support_name">GriipBuddy Support</string>
+    <string name="griip_support_no_access">This account has no access to the support inbox.</string>
+    <string name="griip_support_unavailable">Couldn’t refresh the support inbox.</string>
+    <string name="griip_support_no_cases">No conversations yet.</string>
+    <string name="griip_support_refresh">Refresh</string>
+    <string name="griip_support_unread">Unread</string>
+    <string name="griip_support_needs_reply">Needs reply</string>
+    <string name="griip_support_older">Show earlier messages</string>
+    <string name="griip_support_latest">Back to latest messages</string>
+    <string name="griip_support_reply">Reply to customer</string>
+    <string name="griip_support_reply_failed">The reply could not be sent.</string>
+    <string name="griip_support_reply_retry">Delivery is unconfirmed. Tap Retry to check or resend this reply.</string>
+    <string name="griip_support_send">Send</string>
+    <string name="griip_support_internal_note">Internal note</string>
+    <string name="griip_support_attachment">Attachment: %1$s</string>
+    <string name="griip_support_customer">Customer</string>
+    <string name="griip_support_open">Open</string>
+    <string name="griip_support_waiting">Waiting</string>
+    <string name="griip_support_resolved">Resolved</string>
+    <string name="griip_support_other_staff">another staff member</string>
+    <string name="griip_support_assigned_to">Assigned to %1$s</string>
+    <string name="griip_support_bangladesh">Bangladesh</string>
+    <string name="griip_support_bangladesh_dev">Bangladesh (development)</string>
+</resources>

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="griip_support_name">GriipBuddy Support</string>
+    <string name="griip_support_no_access">এই অ্যাকাউন্ট থেকে সাপোর্ট ইনবক্সে প্রবেশ করা যায় না।</string>
+    <string name="griip_support_unavailable">সাপোর্ট ইনবক্স আপডেট করা যায়নি।</string>
+    <string name="griip_support_no_cases">এখনও কোনো কথোপকথন নেই।</string>
+    <string name="griip_support_refresh">আপডেট করুন</string>
+    <string name="griip_support_unread">অপঠিত</string>
+    <string name="griip_support_needs_reply">উত্তর প্রয়োজন</string>
+    <string name="griip_support_older">আগের বার্তা দেখুন</string>
+    <string name="griip_support_latest">সর্বশেষ বার্তায় ফিরুন</string>
+    <string name="griip_support_reply">গ্রাহককে উত্তর দিন</string>
+    <string name="griip_support_reply_failed">উত্তর পাঠানো যায়নি।</string>
+    <string name="griip_support_reply_retry">উত্তর পৌঁছেছে কি না নিশ্চিত নয়। যাচাই করতে বা আবার পাঠাতে পুনরায় চেষ্টা করুন।</string>
+    <string name="griip_support_send">পাঠান</string>
+    <string name="griip_support_internal_note">অভ্যন্তরীণ নোট</string>
+    <string name="griip_support_attachment">সংযুক্তি: %1$s</string>
+    <string name="griip_support_customer">গ্রাহক</string>
+    <string name="griip_support_open">চলমান</string>
+    <string name="griip_support_waiting">অপেক্ষমাণ</string>
+    <string name="griip_support_resolved">সমাধান হয়েছে</string>
+    <string name="griip_support_other_staff">অন্য একজন কর্মী</string>
+    <string name="griip_support_assigned_to">দায়িত্বে: %1$s</string>
+    <string name="griip_support_bangladesh">বাংলাদেশ</string>
+    <string name="griip_support_bangladesh_dev">বাংলাদেশ (ডেভেলপমেন্ট)</string>
+</resources>
