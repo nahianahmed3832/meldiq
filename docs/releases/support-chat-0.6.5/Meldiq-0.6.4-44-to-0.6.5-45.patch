@@ -1,0 +1,939 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index c240046f5ba1e7a2e9efed297f80bde66fc6a054..3ac742223956b5df5737a7bff95967d36982bc7a 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -86,8 +86,8 @@ android {
+         applicationId = "com.meldiq.android"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 44
+-        versionName = "0.6.4"
++        versionCode = 45
++        versionName = "0.6.5"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         buildConfigField("boolean", "DIRECT_DISTRIBUTION", (distribution == "direct").toString())
+         // Not the default "<applicationId>.test": that is the side-by-side debug build's id ("Meldiq Test").
+diff --git a/android/app/src/main/java/com/meldiq/android/data/api/ApiClient.kt b/android/app/src/main/java/com/meldiq/android/data/api/ApiClient.kt
+index 4158c4c1514df50332beec83c743f95ec03d1bf6..c8810c0dcd2bbdfbdaaf885097a61915f673b231 100644
+--- a/android/app/src/main/java/com/meldiq/android/data/api/ApiClient.kt
++++ b/android/app/src/main/java/com/meldiq/android/data/api/ApiClient.kt
+@@ -25,6 +25,7 @@ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import okhttp3.RequestBody
+ import okhttp3.RequestBody.Companion.toRequestBody
++import okhttp3.RequestBody.Companion.asRequestBody
+ import okio.BufferedSink
+ import java.io.File
+ import java.io.FileOutputStream
+@@ -108,6 +109,16 @@ class ApiClient(
+         return decode(res, de)
+     }
+ 
++    /** Authenticated support media uses the original MIME type, outside DM encryption. */
++    internal suspend fun <T> uploadSupportFile(path: String, file: File, mime: String, de: KSerializer<T>, check: () -> Unit): T {
++        val body = file.asRequestBody(mime.toMediaType())
++        var result = execute("POST", path, body, true, beforeSend = check)
++        if (result.first == 401 && reauthLock.withLock { check(); reauth() }) {
++            result = execute("POST", path, body, true, beforeSend = check)
++        }
++        return decode(result, de)
++    }
++
+     /** Sends raw bytes (a profile photo) with [method]; the reply is JSON. */
+     suspend fun <T> sendBytes(method: String, path: String, bytes: ByteArray, de: kotlinx.serialization.KSerializer<T>): T {
+         val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+diff --git a/android/app/src/main/java/com/meldiq/android/data/api/GriipBuddySupportApi.kt b/android/app/src/main/java/com/meldiq/android/data/api/GriipBuddySupportApi.kt
+index 409213326e97bb8fb674c7d014869cc6ed8abaaf..11b783bb93c317b715e40034746de56ac9c87886 100644
+--- a/android/app/src/main/java/com/meldiq/android/data/api/GriipBuddySupportApi.kt
++++ b/android/app/src/main/java/com/meldiq/android/data/api/GriipBuddySupportApi.kt
+@@ -5,6 +5,8 @@ import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
+ import kotlinx.serialization.json.JsonPrimitive
+ import java.util.UUID
++import java.io.File
++import com.meldiq.android.voice.VoiceNote
+ 
+ private const val SUPPORT_PATH = "/v2/griipbuddy-support/markets"
+ private val marketPattern = Regex("[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+@@ -20,7 +22,7 @@ internal data class SupportMarkets(
+ }
+ 
+ @Serializable
+-internal data class SupportCapabilities(val reply: Boolean = false, val manage: Boolean = false)
++internal data class SupportCapabilities(val reply: Boolean = false, val manage: Boolean = false, val voiceNotes: Boolean = false, val files: Boolean = false)
+ 
+ @Serializable
+ internal data class SupportStaff(val id: String, val name: String)
+@@ -71,7 +73,21 @@ internal fun validSupportLabels(labels: List<String>): Boolean =
+     } && labels.distinctBy { it.lowercase() }.size == labels.size
+ 
+ @Serializable
+-internal data class SupportAttachment(val name: String)
++internal data class SupportAttachment(
++    val name: String, val id: String = "", val contentType: String = "", val size: Long = 0,
++) {
++    val image get() = contentType in setOf("image/jpeg", "image/png", "image/webp", "image/gif")
++    val voice get() = contentType in setOf("audio/mp4", "audio/webm", "audio/ogg")
++}
++
++@Serializable
++private data class UploadedSupportFile(val attachment: SupportAttachment)
++
++@Serializable
++internal data class SupportAlert(val marketId: String, val caseId: String, val sequence: Int)
++
++@Serializable
++internal data class SupportAlerts(val enabled: Boolean, val alerts: List<SupportAlert>)
+ 
+ @Serializable
+ internal data class SupportMessage(
+@@ -91,7 +107,9 @@ internal data class SupportMessage(
+ }
+ 
+ @Serializable
+-internal data class SupportReply(val eventId: String, val text: String, val action: String = "reply") {
++internal data class SupportReply(val eventId: String, val text: String, val action: String = "reply",
++    val attachmentId: String? = null, val attachmentContentType: String? = null,
++) {
+     companion object {
+         fun new(text: String) = SupportReply(UUID.randomUUID().toString(), text.trim())
+     }
+@@ -146,6 +164,29 @@ internal class GriipBuddySupportApi(
+         return get<SupportDetail>(casePath(market, id) + query).item.also { validateCase(it, market, id) }
+     }
+ 
++    private fun mediaPath(market: String, id: String, attachmentId: String): String {
++        require(UUID.fromString(attachmentId).toString() == attachmentId.lowercase())
++        return casePath(market, id) + "/attachments/" + attachmentId
++    }
++
++    suspend fun download(market: String, id: String, media: SupportAttachment, dest: File) {
++        checkProfile()
++        require((media.image || media.voice) && media.size in 12L..50_000_000L)
++        api.downloadToBounded(mediaPath(market, id, media.id), dest, media.size)
++        checkProfile()
++        require(dest.length() == media.size)
++    }
++
++    suspend fun uploadVoice(market: String, id: String, file: File, mediaId: String): SupportReply {
++        checkProfile()
++        require(file.length() in 12L..50_000_000L)
++        val path = mediaPath(market, id, mediaId) + "?name=voice-$mediaId.m4a"
++        val media = api.uploadSupportFile(path, file, VoiceNote.MIME, UploadedSupportFile.serializer(), ::checkProfile).attachment
++        checkProfile()
++        require(media.id == mediaId && media.contentType == VoiceNote.MIME && media.size == file.length())
++        return SupportReply(UUID.randomUUID().toString(), "", attachmentId = media.id, attachmentContentType = media.contentType)
++    }
++
+     suspend fun reply(market: String, id: String, reply: SupportReply): SupportCase {
+         val body = encodeBody(SupportReply.serializer(), reply)
+         val detail = request<SupportDetail>("POST", casePath(market, id) + "/actions", body)
+diff --git a/android/app/src/main/java/com/meldiq/android/di/AppContainer.kt b/android/app/src/main/java/com/meldiq/android/di/AppContainer.kt
+index 9f08dd6a82aebb8fd4f350ed1f0b84d48f0fd5aa..0fac34991adec638dc37e0e2f4180642a48e44e9 100644
+--- a/android/app/src/main/java/com/meldiq/android/di/AppContainer.kt
++++ b/android/app/src/main/java/com/meldiq/android/di/AppContainer.kt
+@@ -85,6 +85,7 @@ class AppContainer(
+     val notificationActivity = com.meldiq.android.data.repo.NotificationActivityRepository(
+         app, api, features, profile.id, { session.session?.userId }, { appState.foreground.value }, { settings.current.notifications },
+     )
++    internal val supportAlerts = com.meldiq.android.notify.SupportNotifications(this)
+     val notifier = MessageNotifier(app)
+     val crypto = EnvelopeV1 { session.keys ?: error("no keys on this device") }
+     val messages = MessageRepository(
+@@ -170,6 +171,16 @@ class AppContainer(
+     )
+ 
+     init {
++        // Online devices do not receive FCM wake-ups. Only support staff poll frequently.
++        scope.launch {
++            combine(session.state, appState.foreground, realtime.state) { current, foreground, connection ->
++                if (foreground || connection == ConnState.Connected) (current as? SessionState.SignedIn)?.session?.userId else null
++            }.distinctUntilChanged().collectLatest { user ->
++                if (user != null) while (true) {
++                    kotlinx.coroutines.delay(if (supportAlerts.refresh()) 5_000L else 300_000L)
++                }
++            }
++        }
+         session.accountRenewal = { if (accounts.record?.tokens != null) accounts.refreshTokens() else null }
+         // API 0.57.0 (docs/SERVER_MESSAGES.md): the server keeps every message, so the encrypted history upload is off;
+         // what it already holds is read once, for the one-time import of this phone's history.
+diff --git a/android/app/src/main/java/com/meldiq/android/notify/SupportNotifications.kt b/android/app/src/main/java/com/meldiq/android/notify/SupportNotifications.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..105e5e6e2dd9077c2dd74a3d20b4d0b3ee0a539f
+--- /dev/null
++++ b/android/app/src/main/java/com/meldiq/android/notify/SupportNotifications.kt
+@@ -0,0 +1,70 @@
++package com.meldiq.android.notify
++
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.Context
++import android.content.Intent
++import androidx.core.app.NotificationCompat
++import com.meldiq.android.MainActivity
++import com.meldiq.android.R
++import com.meldiq.android.data.api.SupportAlerts
++import com.meldiq.android.di.AppContainer
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import java.util.UUID
++
++/** The existing content-free wake-up asks each signed-in client to fetch its own pending alerts. */
++internal class SupportNotifications(private val c: AppContainer) {
++    private val lock = Mutex()
++    private val app get() = c.app
++    private val manager get() = app.getSystemService(NotificationManager::class.java)
++    private val history = app.getSharedPreferences("support-alerts-" + c.profile.id, Context.MODE_PRIVATE)
++    @Volatile private var open: String? = null
++
++    fun viewing(id: String) {
++        open = id
++        manager.cancel("support-" + c.profile.id, id.hashCode())
++    }
++
++    fun leave(id: String) { if (open == id) open = null }
++
++    suspend fun refresh(): Boolean = lock.withLock {
++        val session = c.session.session ?: return@withLock false
++        try {
++            if (c.features.has("griipbuddy-support") != true) return@withLock false
++            val response = c.api.get<SupportAlerts>("/v2/griipbuddy-support/alerts")
++            if (c.session.session?.userId != session.userId || c.session.serverUrl != session.serverUrl) return@withLock false
++            val prefs = app.getSharedPreferences(MessageNotifier.PREFS, Context.MODE_PRIVATE)
++            val paused = MessageNotifier.paused(prefs.getLong(MessageNotifier.PAUSED_UNTIL, 0), System.currentTimeMillis())
++            val owner = session.serverUrl + "/" + session.userId + "/"
++            val edit = history.edit()
++            val live = response.alerts.map { owner + it.caseId }.toSet()
++            history.all.keys.filter { it.startsWith(owner) && it !in live }.forEach { key ->
++                manager.cancel("support-" + c.profile.id, key.substringAfterLast('/').hashCode())
++                edit.remove(key)
++            }
++            for (item in response.alerts) {
++                val key = owner + item.caseId
++                if (item.sequence <= history.getInt(key, 0)) continue
++                edit.putInt(key, item.sequence)
++                if (paused || !c.settings.current.notifications || (c.appState.foreground.value && open == item.caseId)) continue
++                if (!item.marketId.matches(Regex("[a-z][a-z0-9-]{0,31}")) || UUID.fromString(item.caseId).toString() != item.caseId) continue
++                val target = "support/" + item.marketId + "/" + item.caseId
++                val intent = Intent(app, MainActivity::class.java).putExtra(MainActivity.EXTRA_CONVERSATION, target)
++                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
++                val tap = PendingIntent.getActivity(app, target.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
++                val notification = NotificationCompat.Builder(app, Channels.MESSAGES)
++                    .setSmallIcon(R.drawable.ic_stat_meldiq).setCategory(NotificationCompat.CATEGORY_MESSAGE)
++                    .setContentTitle(if (c.settings.current.notificationPreviews) app.getString(R.string.griip_support_name) else "Meldiq")
++                    .setContentText(app.getString(R.string.griip_support_new_message)).setContentIntent(tap)
++                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).build()
++                manager.notify("support-" + c.profile.id, item.caseId.hashCode(), notification)
++            }
++            edit.apply()
++            response.enabled
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) { false }
++    }
++}
+diff --git a/android/app/src/main/java/com/meldiq/android/service/WakeWorker.kt b/android/app/src/main/java/com/meldiq/android/service/WakeWorker.kt
+index 42ee125f23199a33ed7bc92e98446f94fdd4c19e..887b0684fa0a55713e90e509311fcea70f39b46f 100644
+--- a/android/app/src/main/java/com/meldiq/android/service/WakeWorker.kt
++++ b/android/app/src/main/java/com/meldiq/android/service/WakeWorker.kt
+@@ -32,6 +32,7 @@ class WakeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
+         // Normally the wake-up already started the fetch. WorkManager also re-runs this job after the process died
+         // mid-fetch, and then nothing has: fetch again (an extra round costs nothing once the backlog is in).
+         if (!c.wakeFetch.busy.value) c.wakeFetch.request()
++        withTimeoutOrNull(12_000L) { c.supportAlerts.refresh() }
+         val completed = withTimeoutOrNull(MAX_RUN_MS) { c.wakeFetch.busy.first { !it }; true } ?: false
+         c.wakeFetch.lastOutcome.value?.let { Log.i(TAG, "wake-up fetch: $it") }
+         if ((!completed || c.wakeFetch.lastOutcome.value == WakeFetch.Outcome.TimedOut) && runAttemptCount < 2) return Result.retry()
+diff --git a/android/app/src/main/java/com/meldiq/android/ui/AppRoot.kt b/android/app/src/main/java/com/meldiq/android/ui/AppRoot.kt
+index f488e630a257787733cdbb2e51a95a9447cee3f1..9cb601ba4f025fac518ea1c54375c9149933f93c 100644
+--- a/android/app/src/main/java/com/meldiq/android/ui/AppRoot.kt
++++ b/android/app/src/main/java/com/meldiq/android/ui/AppRoot.kt
+@@ -304,6 +304,9 @@ private fun MainNav(container: AppContainer, pendingConversation: String?, pendi
+         } else if (pendingConversation == com.meldiq.android.MainActivity.TARGET_ACTIVITY) {
+             nav.navigate(Routes.ACTIVITY) { launchSingleTop = true }
+             onPendingHandled()
++        } else if (pendingConversation?.matches(Regex("support/[a-z][a-z0-9-]{0,31}/[0-9a-f-]{36}")) == true) {
++            nav.navigate(pendingConversation) { launchSingleTop = true }
++            onPendingHandled()
+         } else if (pendingConversation != null) {
+             nav.navigate(Routes.conversation(pendingConversation))
+             onPendingHandled()
+@@ -340,6 +343,11 @@ private fun MainNav(container: AppContainer, pendingConversation: String?, pendi
+             composable(Routes.DISCORD_IMPORT) { com.meldiq.android.ui.screens.community.DiscordImportScreen(nav) }
+             composable(Routes.HOME) { com.meldiq.android.ui.screens.community.CommunityHomeScreen(nav) }
+             composable(Routes.YOU) { com.meldiq.android.ui.screens.you.YouScreen(nav) }
++            composable("support/{market}/{caseId}") { target ->
++                com.meldiq.android.ui.screens.support.GriipBuddySupportScreen(
++                    onBack = { nav.popBackStack() }, initialMarket = target.arguments?.getString("market"),
++                    initialId = target.arguments?.getString("caseId"))
++            }
+             composable(com.meldiq.android.ui.screens.support.GRIIPBUDDY_SUPPORT_ROUTE) {
+                 com.meldiq.android.ui.screens.support.GriipBuddySupportScreen(onBack = { nav.popBackStack() })
+             }
+diff --git a/android/app/src/main/java/com/meldiq/android/ui/screens/support/GriipBuddySupportScreen.kt b/android/app/src/main/java/com/meldiq/android/ui/screens/support/GriipBuddySupportScreen.kt
+index 774e136b154c9f9c7c4c7129a52f013e468ab680..c812bbeefc91f7dbfe323d3b6b2807794ad0aed0 100644
+--- a/android/app/src/main/java/com/meldiq/android/ui/screens/support/GriipBuddySupportScreen.kt
++++ b/android/app/src/main/java/com/meldiq/android/ui/screens/support/GriipBuddySupportScreen.kt
+@@ -18,7 +18,15 @@ import androidx.compose.foundation.lazy.items
+ import androidx.compose.foundation.lazy.rememberLazyListState
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.material.icons.Icons
+-import androidx.compose.material.icons.outlined.HeadsetMic
++import androidx.compose.material.icons.outlined.ChatBubbleOutline
++import androidx.compose.material.icons.outlined.DoneAll
++import androidx.compose.material.icons.outlined.Done
++import androidx.compose.foundation.layout.size
++import androidx.compose.runtime.DisposableEffect
++import androidx.compose.ui.text.font.FontWeight
++import com.meldiq.android.ui.components.Avatar
++import com.meldiq.android.voice.VoicePlayer
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.CircularProgressIndicator
+ import androidx.compose.material3.FilterChip
+@@ -105,19 +113,23 @@ internal fun GriipBuddySupportShortcut(onOpen: () -> Unit) {
+         }
+     }
+     if (granted) {
+-        MenuRow(Icons.Outlined.HeadsetMic, stringResource(R.string.griip_support_name), onClick = onOpen,
++        MenuRow(Icons.Outlined.ChatBubbleOutline, stringResource(R.string.griip_support_name), onClick = onOpen,
+             modifier = Modifier.padding(horizontal = 12.dp))
+     }
+ }
+ 
+ @Composable
+-internal fun GriipBuddySupportScreen(onBack: () -> Unit) {
++internal fun GriipBuddySupportScreen(onBack: () -> Unit, initialMarket: String? = null, initialId: String? = null) {
+     val client = rememberSupportClient() ?: return
+-    key(client) { SupportInbox(client, onBack) }
++    val container = LocalContainer.current
++    val call by container.calls.state.collectAsStateWithLifecycle()
++    key(client) { SupportInbox(client, container.supportAlerts, call.phase == com.meldiq.android.call.CallPhase.Idle, initialMarket, initialId, onBack) }
+ }
+ 
+ @Composable
+-internal fun SupportInbox(client: GriipBuddySupportApi, onBack: () -> Unit) {
++internal fun SupportInbox(client: GriipBuddySupportApi,
++    alerts: com.meldiq.android.notify.SupportNotifications? = null, micAvailable: Boolean = true,
++    initialMarket: String? = null, initialId: String? = null, onBack: () -> Unit) {
+     var grant by remember { mutableStateOf<SupportMarkets?>(null) }
+     var failed by remember { mutableStateOf(false) }
+     var noAccess by remember { mutableStateOf(false) }
+@@ -127,12 +139,19 @@ internal fun SupportInbox(client: GriipBuddySupportApi, onBack: () -> Unit) {
+     var filter by remember(market) { mutableStateOf(SupportFilter.ALL) }
+     val drafts = remember { mutableMapOf<Pair<String, String>, SupportDraft>() }
+ 
+-    LaunchedEffect(refresh) {
++    var pendingId by remember { mutableStateOf(initialId) }
++    LaunchedEffect(refresh, initialId) {
+         failed = false
+         supportRequest { client.markets() }.onSuccess {
+             grant = it
+             market = market?.takeIf(it.markets::contains) ?: it.markets.firstOrNull()
+             noAccess = it.markets.isEmpty()
++            val target = pendingId
++            if (target != null && initialMarket != null && initialMarket in it.markets) {
++                market = initialMarket
++                pendingId = null
++                supportRequest { client.detail(initialMarket, target) }.onSuccess { selectedCase = it }
++            }
+             drafts.keys.retainAll { (draftMarket) -> draftMarket in it.markets }
+         }.onFailure {
+             if (it.accessDenied()) {
+@@ -149,7 +168,7 @@ internal fun SupportInbox(client: GriipBuddySupportApi, onBack: () -> Unit) {
+         key(activeMarket, currentCase.id) {
+             val draftKey = activeMarket to currentCase.id
+             val draft = remember { drafts.getOrPut(draftKey) { SupportDraft() } }
+-            SupportConversation(client, activeMarket, currentCase, draft, requireNotNull(grant),
++            SupportConversation(client, activeMarket, currentCase, draft, requireNotNull(grant), alerts, micAvailable,
+                 onBack = { selectedCase = null }, onAccessLost = {
+                     drafts.remove(draftKey)
+                     selectedCase = null
+@@ -204,7 +223,7 @@ private fun SupportCaseList(
+     var feedback by remember { mutableStateOf<Int?>(null) }
+     val scope = rememberCoroutineScope()
+     val mutex = remember { Mutex() }
+-    RefreshWhileVisible(refresh, 30_000L) {
++    RefreshWhileVisible(refresh, 7_000L) {
+         mutex.withLock {
+             supportRequest { client.cases(market) }.onSuccess { cases = it; failed = false }.onFailure {
+                 if (it.accessDenied()) {
+@@ -283,12 +302,27 @@ private fun SupportConversation(
+     selected: SupportCase,
+     draft: SupportDraft,
+     grant: SupportMarkets,
++    alerts: com.meldiq.android.notify.SupportNotifications?,
++    micAvailable: Boolean,
+     onBack: () -> Unit,
+     onAccessLost: () -> Unit,
+ ) {
+     val mutex = remember { Mutex() }
+     val scope = rememberCoroutineScope()
+     val history = rememberLazyListState()
++    val context = LocalContext.current
++    val player = remember { VoicePlayer(context.applicationContext) }
++    val lifecycle = LocalLifecycleOwner.current.lifecycle
++    DisposableEffect(player) { onDispose { player.stop() } }
++    LaunchedEffect(lifecycle, alerts, selected.id) {
++        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
++            alerts?.viewing(selected.id)
++            try { kotlinx.coroutines.awaitCancellation() } finally {
++                alerts?.leave(selected.id)
++                player.stop()
++            }
++        }
++    }
+     var latest by remember { mutableStateOf<SupportCase?>(null) }
+     var older by remember { mutableStateOf<SupportCase?>(null) }
+     var editingMarkers by remember { mutableStateOf<SupportCase?>(null) }
+@@ -301,7 +335,7 @@ private fun SupportConversation(
+     var error by remember { mutableStateOf<Int?>(if (draft.pending == null) null else R.string.griip_support_reply_retry) }
+     var refresh by remember { mutableIntStateOf(0) }
+ 
+-    RefreshWhileVisible(refresh, 15_000L) {
++    RefreshWhileVisible(refresh, 4_000L) {
+         mutex.withLock {
+             supportRequest { client.detail(market, selected.id) }.onSuccess { detail ->
+                 if (older == null && history.firstVisibleItemIndex == 0 &&
+@@ -395,10 +429,17 @@ private fun SupportConversation(
+         error?.let { SupportNotice(stringResource(it)) }
+         if (detail == null && error == null) SupportLoading()
+         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = history, reverseLayout = true,
+-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
++            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+             if (older != null) item { TextButton(onClick = { older = null }) { Text(stringResource(R.string.griip_support_latest)) } }
+-            items(detail?.messages.orEmpty().asReversed().filter { it.role != "SYSTEM" }, key = { it.id }) { message ->
+-                SupportMessageRow(message, customerName(selected), maxOf(current.customerRead, detail?.customerRead ?: 0), staffRead)
++            val messages = detail?.messages.orEmpty().filter { it.role != "SYSTEM" }
++            items(messages.size, key = { messages[messages.lastIndex - it].id }) { reverseIndex ->
++                val index = messages.lastIndex - reverseIndex
++                val message = messages[index]
++                val previous = messages.getOrNull(index - 1)
++                val grouped = previous != null && previous.role == message.role && previous.visibility == message.visibility &&
++                    previous.authorName == message.authorName && supportSameGroup(previous, message)
++                SupportMessageRow(message, customerName(selected), maxOf(current.customerRead, detail?.customerRead ?: 0),
++                    grouped, client, market, selected.id, player)
+             }
+             detail?.before?.let { before ->
+                 item {
+@@ -419,35 +460,37 @@ private fun SupportConversation(
+         }
+ 
+         if (latest != null && older == null && grant.canReply(market) && current.openForReply) {
+-            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-                OutlinedTextField(draft.text, { if (it.length <= 2000) draft.text = it }, Modifier.weight(1f), maxLines = 4,
+-                    label = { Text(stringResource(R.string.griip_support_reply)) }, enabled = !sending && draft.pending == null)
+-                Button(onClick = {
+-                    val reply = draft.pending ?: SupportReply.new(draft.text)
+-                    draft.pending = reply
+-                    sending = true
+-                    error = null
+-                    scope.launch {
+-                        try {
+-                            mutex.withLock {
+-                                supportRequest { client.reply(market, selected.id, reply) }.onSuccess {
+-                                    latest = it
+-                                    history.requestScrollToItem(0)
++            SupportComposer(
++                draft.text, { draft.text = it }, busy, draft.pending != null,
++                micAvailable && grant.marketCapabilities[market]?.voiceNotes == true, player,
++            ) { recording, mediaId, uploaded ->
++                if (busy) return@SupportComposer
++                sending = true
++                error = null
++                scope.launch {
++                    try {
++                        mutex.withLock {
++                            supportRequest {
++                                val reply = draft.pending ?: if (recording != null) {
++                                    client.uploadVoice(market, selected.id, recording, requireNotNull(mediaId))
++                                } else SupportReply.new(draft.text)
++                                draft.pending = reply
++                                if (recording != null) uploaded()
++                                client.reply(market, selected.id, reply)
++                            }.onSuccess {
++                                latest = it
++                                history.requestScrollToItem(0)
++                                draft.pending = null
++                                draft.text = ""
++                            }.onFailure {
++                                val status = (it as? ApiException)?.status
++                                if (status != null && status in 400..499 && status != 429) {
+                                     draft.pending = null
+-                                    draft.text = ""
+-                                }.onFailure {
+-                                    val status = (it as? ApiException)?.status
+-                                    if (status != null && status in 400..499) {
+-                                        draft.pending = null
+-                                        if (it.accessDenied()) onAccessLost() else error = R.string.griip_support_reply_failed
+-                                    } else error = R.string.griip_support_reply_retry
+-                                }
++                                    if (it.accessDenied()) onAccessLost() else error = R.string.griip_support_reply_failed
++                                } else error = R.string.griip_support_reply_retry
+                             }
+-                        } finally { sending = false }
+-                    }
+-                }, enabled = !busy && (draft.pending != null || draft.text.isNotBlank())) {
+-                    Text(stringResource(if (draft.pending == null || sending) R.string.griip_support_send else R.string.common_retry))
++                        }
++                    } finally { sending = false }
+                 }
+             }
+         } else if (latest?.status == "RESOLVED" && older == null) {
+@@ -458,37 +501,39 @@ private fun SupportConversation(
+ }
+ 
+ @Composable
+-private fun SupportMessageRow(message: SupportMessage, customer: String, customerRead: Int, staffRead: Int) {
++private fun SupportMessageRow(
++    message: SupportMessage, customer: String, customerRead: Int, grouped: Boolean,
++    client: GriipBuddySupportApi, market: String, caseId: String, player: VoicePlayer,
++) {
++    val internal = message.visibility == "INTERNAL"
++    val staff = message.role == "AGENT"
+     val sender = when {
+-        message.visibility == "INTERNAL" -> stringResource(R.string.griip_support_internal_note)
+-        message.role == "CUSTOMER" -> customer
++        internal -> stringResource(R.string.griip_support_internal_note)
++        !staff -> customer
+         else -> message.staffReplyName ?: stringResource(R.string.griip_support_name)
+     }
+-    val tint = when {
+-        message.visibility == "INTERNAL" -> Griip.colors.warningSoft
+-        message.role == "AGENT" -> Griip.colors.primarySoft.copy(alpha = .55f)
+-        else -> Griip.colors.surfaceVariant
+-    }
+-    Column(Modifier.fillMaxWidth().background(tint, RoundedCornerShape(14.dp)).padding(12.dp)) {
+-        Row(verticalAlignment = Alignment.CenterVertically) {
+-            Text(sender, style = Griip.type.label, color = Griip.colors.textPrimary, modifier = Modifier.weight(1f))
+-            Text(supportTime(message.createdAt), style = Griip.type.caption, color = Griip.colors.textSecondary)
++    val c = Griip.colors
++    Row(Modifier.fillMaxWidth().padding(top = if (grouped) 0.dp else 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++        Box(Modifier.size(width = 36.dp, height = if (grouped) 0.dp else 36.dp)) {
++            if (!grouped) Avatar(sender, sender.hashCode().and(0x7fffffff) % 8, size = 36.dp)
+         }
+-        if (message.text.isNotBlank()) Text(message.text, style = Griip.type.body, color = Griip.colors.textPrimary,
+-            modifier = Modifier.padding(top = 4.dp))
+-        message.attachment?.let { Text(stringResource(R.string.griip_support_attachment, it.name), style = Griip.type.caption,
+-            color = Griip.colors.textSecondary, modifier = Modifier.padding(top = 4.dp)) }
+-        if (message.visibility == "PUBLIC") {
+-            val status = when {
+-                message.sequence <= customerRead && message.role == "AGENT" -> R.string.griip_support_customer_seen
+-                message.sequence <= staffRead && message.role == "CUSTOMER" -> R.string.griip_support_staff_seen
+-                message.role != "AGENT" -> null
+-                message.delivery == "delivered" -> R.string.griip_support_delivered
+-                message.delivery == "bridged" || message.delivery == "accepted" -> R.string.griip_support_sent
+-                else -> null
++        Column(Modifier.weight(1f)
++            .then(if (internal) Modifier.background(c.warningSoft, RoundedCornerShape(10.dp)).padding(8.dp) else Modifier)) {
++            if (!grouped) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                Text(sender, style = Griip.type.label, fontWeight = FontWeight.Bold, color = if (staff) c.primary else c.textPrimary,
++                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
++                Text(supportTime(message.createdAt), style = Griip.type.caption, color = c.textSecondary)
+             }
+-            status?.let { Text(stringResource(it), style = Griip.type.caption,
+-                color = if (it == R.string.griip_support_customer_seen || it == R.string.griip_support_staff_seen) Griip.colors.success else Griip.colors.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
++            if (message.text.isNotBlank()) Text(message.text, style = Griip.type.body, color = c.textPrimary)
++            message.attachment?.let { SupportMedia(client, market, caseId, it, player) }
++        }
++        if (!internal && staff) {
++            val seen = message.sequence <= customerRead
++            val delivered = message.delivery == "delivered"
++            Icon(if (seen || delivered) Icons.Outlined.DoneAll else Icons.Outlined.Done,
++                stringResource(if (seen) R.string.griip_support_customer_seen else if (delivered) R.string.griip_support_delivered else R.string.griip_support_sent),
++                tint = if (seen) androidx.compose.ui.graphics.Color(0xff74bdff) else c.textSecondary,
++                modifier = Modifier.size(17.dp).align(Alignment.Bottom))
+         }
+     }
+ }
+diff --git a/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMarkers.kt b/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMarkers.kt
+index fe95b85360081d7edc5f58940f76b767e8eb60c1..2a2b85c6bdf69c5cb41cfb4052293153bf4cae08 100644
+--- a/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMarkers.kt
++++ b/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMarkers.kt
+@@ -128,9 +128,7 @@ internal fun CaseRow(item: SupportCase, busy: Boolean, onSelect: () -> Unit, onS
+     Row(Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+         val name = customerName(item)
+-        Box(Modifier.size(40.dp).background(colors.primarySoft, CircleShape), contentAlignment = Alignment.Center) {
+-            Text(name.trim().take(1).uppercase(), style = Griip.type.label, color = colors.textPrimary)
+-        }
++        com.meldiq.android.ui.components.Avatar(name, name.hashCode().and(0x7fffffff) % 8, size = 42.dp)
+         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                 Text(name, style = Griip.type.label, color = colors.textPrimary, maxLines = 1,
+diff --git a/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMedia.kt b/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMedia.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..81766555537742ed9a5ce0e635ab6de163e92423
+--- /dev/null
++++ b/android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMedia.kt
+@@ -0,0 +1,192 @@
++package com.meldiq.android.ui.screens.support
++
++import android.Manifest
++import android.content.pm.PackageManager
++import android.os.SystemClock
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.rounded.Send
++import androidx.compose.material.icons.rounded.Mic
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.ImageBitmap
++import androidx.compose.ui.graphics.SolidColor
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.window.Dialog
++import androidx.core.content.ContextCompat
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleEventObserver
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import com.meldiq.android.R
++import com.meldiq.android.data.api.*
++import com.meldiq.android.data.model.AttachmentRef
++import com.meldiq.android.ui.media.MediaExport
++import com.meldiq.android.ui.screens.conversation.AudioMessageView
++import com.meldiq.android.ui.screens.conversation.VoicePreviewBar
++import com.meldiq.android.ui.screens.conversation.VoiceRecordingBar
++import com.meldiq.android.ui.theme.Griip
++import com.meldiq.android.voice.*
++import java.io.File
++import java.time.Instant
++import java.util.UUID
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.awaitCancellation
++
++internal fun supportSameGroup(previous: SupportMessage, message: SupportMessage): Boolean {
++    fun time(item: SupportMessage): Long? = item.createdAt?.content?.let { raw ->
++        raw.toLongOrNull() ?: runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
++    }
++    return (time(message) ?: return false) - (time(previous) ?: return false) in 0L..300_000L
++}
++
++@Composable
++internal fun SupportMedia(client: GriipBuddySupportApi, market: String, caseId: String, item: SupportAttachment, player: VoicePlayer) {
++    val context = LocalContext.current
++    val c = Griip.colors
++    if (!item.image && !item.voice) {
++        Text(stringResource(R.string.griip_support_attachment, item.name), style = Griip.type.caption, color = c.textSecondary)
++        return
++    }
++    var attempt by remember(item) { mutableIntStateOf(0) }
++    var failed by remember(item) { mutableStateOf(false) }
++    var file by remember(item) { mutableStateOf<File?>(null) }
++    var image by remember(item) { mutableStateOf<ImageBitmap?>(null) }
++    var enlarged by remember(item) { mutableStateOf(false) }
++    LaunchedEffect(client, market, caseId, item, attempt) {
++        failed = false
++        val dir = File(context.cacheDir, "support-media")
++        var temp: File? = null
++        try {
++            dir.mkdirs()
++            VoiceTemp.cleanStale(dir, System.currentTimeMillis())
++            val saved = File.createTempFile("support-", ".tmp", dir)
++            temp = saved
++            client.download(market, caseId, item, saved)
++            if (item.image) {
++                image = requireNotNull(MediaExport.decode(saved, 1440)).asImageBitmap()
++                saved.delete()
++            } else {
++                file = saved
++                awaitCancellation()
++            }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (_: Exception) {
++            failed = true
++        } finally {
++            if (item.voice) player.stop { it == item.id }
++            temp?.delete()
++        }
++    }
++    val bitmap = image
++    val local = file
++    when {
++        failed -> TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.common_retry)) }
++        bitmap != null -> {
++            val ratio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)
++            Image(bitmap, item.name, Modifier.padding(vertical = 4.dp).widthIn(max = minOf(264.dp, 300.dp * ratio.coerceAtLeast(.25f)))
++                .aspectRatio(ratio.coerceIn(.25f, 4f)).clip(RoundedCornerShape(16.dp)).clickable { enlarged = true },
++                contentScale = ContentScale.Fit)
++            if (enlarged) Dialog(onDismissRequest = { enlarged = false }) {
++                Image(bitmap, item.name, Modifier.fillMaxWidth().clickable { enlarged = false }, contentScale = ContentScale.Fit)
++            }
++        }
++        local != null -> {
++            val playback by player.state.collectAsState()
++            AudioMessageView(AttachmentRef(item.id, item.name, item.contentType, item.size, "", "", "", voice = true),
++                sample = null, load = null, playback = playback.takeIf { it.key == item.id }, local = true,
++                onToggle = { player.toggle(item.id, local) }, onSeek = { player.seek(item.id, local, it) },
++                onRate = { player.cycleRate(item.id) })
++        }
++        else -> CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), color = c.primary, strokeWidth = 2.dp)
++    }
++}
++
++@Composable
++internal fun SupportComposer(
++    text: String, onText: (String) -> Unit, busy: Boolean, retry: Boolean, canRecord: Boolean,
++    player: VoicePlayer, send: (File?, String?, () -> Unit) -> Unit,
++) {
++    val context = LocalContext.current
++    val lifecycle = LocalLifecycleOwner.current.lifecycle
++    val c = Griip.colors
++    var problem by remember { mutableStateOf<String?>(null) }
++    val controller = remember {
++        VoiceDraftController(File(context.cacheDir, "support-recordings"), AndroidAudioRecorder(context.applicationContext),
++            SystemClock::elapsedRealtime, System::currentTimeMillis) { problem = it }
++    }
++    val draft by controller.state.collectAsState()
++    val playback by player.state.collectAsState()
++    val permission = stringResource(R.string.griip_support_voice_permission)
++    val mayStart by rememberUpdatedState(canRecord && !busy && !retry && text.isBlank())
++    fun start() {
++        if (!mayStart || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
++        problem = null
++        player.stop()
++        controller.start()
++    }
++    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
++        if (it) start() else problem = permission
++    }
++    DisposableEffect(lifecycle, controller) {
++        val observer = LifecycleEventObserver { _, event ->
++            if (event == Lifecycle.Event.ON_PAUSE) { controller.stop(); player.pause() }
++        }
++        lifecycle.addObserver(observer)
++        onDispose { lifecycle.removeObserver(observer); player.stop { it == "draft" }; controller.close() }
++    }
++    LaunchedEffect(canRecord) { if (!canRecord) controller.stop() }
++    problem?.let { Text(it, color = c.danger, style = Griip.type.caption, modifier = Modifier.padding(horizontal = 16.dp)) }
++    when (val clip = draft) {
++        is VoiceDraftController.Draft.Recording -> VoiceRecordingBar(clip.startedAt, controller::cancel, controller::stop)
++        is VoiceDraftController.Draft.Ready -> {
++            val id = remember(clip) { UUID.randomUUID().toString() }
++            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
++            else VoicePreviewBar(clip, playback.takeIf { it.key == "draft" },
++                onDelete = { player.stop(); controller.cancel() },
++                onToggle = { player.toggle("draft", clip.file) },
++                onSeek = { player.seek("draft", clip.file, it) },
++                onSend = { player.stop(); send(clip.file, id) { controller.cancel() } })
++        }
++        VoiceDraftController.Draft.Idle -> Row(Modifier.fillMaxWidth().background(c.surface).padding(12.dp),
++            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            BasicTextField(text, { if (it.length <= 2000) onText(it) }, enabled = !busy && !retry,
++                modifier = Modifier.weight(1f).heightIn(min = 48.dp).background(c.surfaceVariant, CircleShape)
++                    .padding(horizontal = 18.dp, vertical = 12.dp),
++                textStyle = Griip.type.body.copy(color = c.textPrimary), cursorBrush = SolidColor(c.primary), maxLines = 4,
++                decorationBox = { input ->
++                    Box(contentAlignment = Alignment.CenterStart) {
++                        if (text.isEmpty()) Text(stringResource(R.string.griip_support_reply), color = c.textSecondary, style = Griip.type.body)
++                        input()
++                    }
++                })
++            val record = text.isBlank() && !retry
++            val enabled = !busy && (!record || canRecord)
++            IconButton(onClick = {
++                if (!record) send(null, null) {}
++                else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start()
++                else mic.launch(Manifest.permission.RECORD_AUDIO)
++            }, enabled = enabled, modifier = Modifier.size(48.dp).background(if (enabled) c.actionStart else c.surfaceVariant, CircleShape)) {
++                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
++                else Icon(if (record) Icons.Rounded.Mic else Icons.AutoMirrored.Rounded.Send,
++                    stringResource(when { retry -> R.string.common_retry; record -> R.string.griip_support_voice; else -> R.string.griip_support_send }),
++                    tint = if (enabled) c.onAction else c.textSecondary)
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/res/values-bn/griipbuddy_support.xml b/android/app/src/main/res/values-bn/griipbuddy_support.xml
+index 39061ab5b46625052d29f7eb42eb406a491d708b..a3f242c9cbe33be6310a25195a9087fdbf199cbe 100644
+--- a/android/app/src/main/res/values-bn/griipbuddy_support.xml
++++ b/android/app/src/main/res/values-bn/griipbuddy_support.xml
+@@ -64,4 +64,7 @@
+     <string name="griip_support_shipped">পাঠানো হয়েছে</string>
+     <string name="griip_support_cancelled">বাতিল</string>
+     <string name="griip_support_returned">ফেরত</string>
++    <string name="griip_support_voice">ভয়েস মেসেজ রেকর্ড করুন</string>
++    <string name="griip_support_voice_permission">ভয়েস মেসেজ রেকর্ড করতে মাইক্রোফোনের অনুমতি দিন।</string>
++    <string name="griip_support_new_message">নতুন মেসেজ</string>
+ </resources>
+diff --git a/android/app/src/main/res/values/griipbuddy_support.xml b/android/app/src/main/res/values/griipbuddy_support.xml
+index 052be9cb413ea0b91bbac36d6100b84ff60b029e..a15b5e61f59ce2bb604b8272daa627e45a42fe02 100644
+--- a/android/app/src/main/res/values/griipbuddy_support.xml
++++ b/android/app/src/main/res/values/griipbuddy_support.xml
+@@ -64,4 +64,7 @@
+     <string name="griip_support_shipped">Shipped</string>
+     <string name="griip_support_cancelled">Cancelled</string>
+     <string name="griip_support_returned">Returned</string>
++    <string name="griip_support_voice">Record voice message</string>
++    <string name="griip_support_voice_permission">Allow microphone access to record voice messages.</string>
++    <string name="griip_support_new_message">New message</string>
+ </resources>
+diff --git a/android/app/src/test/java/com/meldiq/android/data/api/GriipBuddySupportApiTest.kt b/android/app/src/test/java/com/meldiq/android/data/api/GriipBuddySupportApiTest.kt
+index 423bcc4f28e652efb58bb4a7fb01e0a146c3fa94..aa0666f9eeb5c99b9ffa56982ea291bfc8ca4c65 100644
+--- a/android/app/src/test/java/com/meldiq/android/data/api/GriipBuddySupportApiTest.kt
++++ b/android/app/src/test/java/com/meldiq/android/data/api/GriipBuddySupportApiTest.kt
+@@ -127,6 +127,40 @@ class GriipBuddySupportApiTest {
+         assertTrue(validSupportLabels(emptyList()))
+     }
+ 
++    @Test fun scopedMediaAndVoiceOnlyReplyUseTheSignedInProfile() = runBlocking {
++        MockWebServer().use { server ->
++            val client = client(server)
++            val mediaId = java.util.UUID.randomUUID().toString()
++            val media = "/v2/griipbuddy-support/markets/bd/cases/$CASE_ID/attachments/$mediaId"
++            val bytes = "fixture-photo-or-audio"
++            val file = java.io.File.createTempFile("support-test-", ".m4a")
++            try {
++                server.enqueue(MockResponse().setHeader("Content-Type", "image/jpeg").setBody(bytes))
++                client.download("bd", CASE_ID, SupportAttachment("test.jpg", mediaId, "image/jpeg", bytes.length.toLong()), file)
++                val download = server.takeRequest()
++                assertEquals(media, download.path)
++                assertEquals("Bearer fixture-session", download.getHeader("Authorization"))
++                assertEquals(bytes, file.readText())
++                server.enqueue(json("""{"attachment":{"id":"$mediaId","name":"recording.m4a","contentType":"audio/mp4","size":${bytes.length}}}"""))
++                val reply = client.uploadVoice("bd", CASE_ID, file, mediaId)
++                val upload = server.takeRequest()
++                assertEquals("$media?name=voice-$mediaId.m4a", upload.path)
++                assertEquals("audio/mp4", upload.getHeader("Content-Type"))
++                assertEquals(bytes, upload.body.readUtf8())
++                server.enqueue(json(detail()))
++                client.reply("bd", CASE_ID, reply)
++                val action = GriipJson.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
++                assertEquals("reply", action.getValue("action").jsonPrimitive.content)
++                assertEquals("", action.getValue("text").jsonPrimitive.content)
++                assertEquals("audio/mp4", action.getValue("attachmentContentType").jsonPrimitive.content)
++                assertEquals(mediaId, action.getValue("attachmentId").jsonPrimitive.content)
++                assertEquals(reply.eventId, action.getValue("eventId").jsonPrimitive.content)
++                assertTrue(runCatching { client.download("bd", CASE_ID, SupportAttachment("test.jpg", mediaId, "image/jpeg", 50_000_001), file) }.isFailure)
++                assertEquals(3, server.requestCount)
++            } finally { file.delete() }
++        }
++    }
++
+     private fun client(server: MockWebServer, activeUser: () -> String? = { "staff-fixture" }) = GriipBuddySupportApi(
+         ApiClient({ server.url("/").toString() }, { "fixture-session" }, { false }), "staff-fixture", activeUser,
+     )
+diff --git a/android/app/src/test/java/com/meldiq/android/ui/screens/support/GriipBuddySupportUiTest.kt b/android/app/src/test/java/com/meldiq/android/ui/screens/support/GriipBuddySupportUiTest.kt
+index 6c88965929fcdcc8f45edb8732bffeefcecb8c75..f7fe38fb575e704eb40bff0ac97f114281bd665b 100644
+--- a/android/app/src/test/java/com/meldiq/android/ui/screens/support/GriipBuddySupportUiTest.kt
++++ b/android/app/src/test/java/com/meldiq/android/ui/screens/support/GriipBuddySupportUiTest.kt
+@@ -2,11 +2,15 @@ package com.meldiq.android.ui.screens.support
+ 
+ import android.app.Application
+ import androidx.compose.ui.test.assertIsDisplayed
++import androidx.compose.ui.test.assertIsEnabled
++import androidx.compose.ui.test.onAllNodesWithContentDescription
+ import androidx.compose.ui.test.hasSetTextAction
+ import androidx.compose.ui.test.junit4.createComposeRule
+ import androidx.compose.ui.test.onAllNodesWithText
+ import androidx.compose.ui.test.onNodeWithContentDescription
+ import androidx.compose.ui.test.onNodeWithText
++import androidx.compose.ui.test.onRoot
++import androidx.compose.ui.test.printToString
+ import androidx.compose.ui.test.performClick
+ import androidx.compose.ui.test.performTextInput
+ import com.meldiq.android.data.api.ApiClient
+@@ -37,15 +41,23 @@ class GriipBuddySupportUiTest {
+     @get:Rule val compose = createComposeRule()
+     private val server = MockWebServer()
+     private val reads = CopyOnWriteArrayList<String>()
++    private val mediaRequests = CopyOnWriteArrayList<String>()
+     private val actions = CopyOnWriteArrayList<String>()
+     private val id = "776d6c32-c6b0-4851-8a76-086ddaca9755"
+ 
+     @After fun close() = server.shutdown()
+ 
+-    private fun open(canReply: Boolean = true, resolved: Boolean = false, buried: Boolean = false) {
++    private fun open(canReply: Boolean = true, resolved: Boolean = false, buried: Boolean = false, media: Boolean = false) {
++        val photo = java.util.Base64.getDecoder().decode(
++            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
++        val attachment = if (media) ""","attachment":{"id":"$id","contentType":"image/png","name":"photo.png","size":${photo.size}}""" else ""
+         server.dispatcher = object : Dispatcher() {
+             override fun dispatch(request: RecordedRequest): MockResponse {
+                 val path = request.path.orEmpty()
++                if (path.endsWith("/attachments/$id")) {
++                    mediaRequests.add(path)
++                    return MockResponse().setHeader("Content-Type", "image/png").setBody(okio.Buffer().write(photo))
++                }
+                 if (path.endsWith("/actions")) actions.add(request.body.readUtf8())
+                 val status = if (resolved) "RESOLVED" else "OPEN"
+                 val summary = """
+@@ -58,7 +70,7 @@ class GriipBuddySupportUiTest {
+                 } else if (actions.isEmpty()) "" else
+                     """,{"id":"reply","role":"AGENT","visibility":"PUBLIC","sequence":4,"text":"My answer","authorName":"Jamie","delivery":"bridged"}"""
+                 val json = when {
+-                    path.endsWith("/markets") -> """{"markets":["bd"],"agentId":"me","marketCapabilities":{"bd":{"reply":$canReply,"manage":$canReply}}}"""
++                    path.endsWith("/markets") -> """{"markets":["bd"],"agentId":"me","marketCapabilities":{"bd":{"reply":$canReply,"manage":$canReply,"voiceNotes":$media}}}"""
+                     path.endsWith("/cases") -> """{"cases":[{$summary}]}"""
+                     path.endsWith("/read") -> {
+                         reads.add(request.body.readUtf8())
+@@ -67,7 +79,7 @@ class GriipBuddySupportUiTest {
+                     else -> """{"case":{$summary,"messages":[
+                         {"id":"answer","role":"AGENT","visibility":"PUBLIC","sequence":1,"text":"First answer","authorName":"Sam","delivery":"delivered"},
+                         {"id":"later","role":"AGENT","visibility":"PUBLIC","sequence":2,"text":"Another answer","authorName":"Taylor","delivery":"delivered"},
+-                        {"id":"customer","role":"CUSTOMER","visibility":"PUBLIC","sequence":3,"text":"Question"}$tail]}}"""
++                        {"id":"customer","role":"CUSTOMER","visibility":"PUBLIC","sequence":3,"text":"Question"$attachment}$tail]}}"""
+                 }
+                 return MockResponse().setHeader("Content-Type", "application/json").setBody(json)
+             }
+@@ -81,6 +93,24 @@ class GriipBuddySupportUiTest {
+         compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+     }
+ 
++    // API 27 exercises the actual BitmapFactory path. The host Robolectric runtime
++    // cannot decode ImageDecoder file sources through the Android-only native binding.
++    @Config(sdk = [27])
++    @Test fun customerImageAppearsWithoutATapAndEmptyComposerOffersVoice() {
++        open(media = true)
++        compose.onNodeWithText("Fixture Customer").performClick()
++        awaitText("Sam")
++        compose.onNodeWithContentDescription("Record voice message").assertIsDisplayed().assertIsEnabled()
++        compose.waitUntil(5_000) { mediaRequests.isNotEmpty() }
++        assertEquals("/v2/griipbuddy-support/markets/bd/cases/$id/attachments/$id", mediaRequests.single())
++        try {
++            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("photo.png").fetchSemanticsNodes().isNotEmpty() }
++        } catch (e: Throwable) { throw AssertionError(compose.onRoot(useUnmergedTree = true).printToString(), e) }
++        compose.onNodeWithContentDescription("photo.png").assertIsDisplayed().performClick()
++        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("photo.png").fetchSemanticsNodes().size == 2 }
++        assertTrue(actions.isEmpty())
++    }
++
+     @Test fun colleagueCanReplyWithoutChangingTheOwnerOrExposingTheirNameInTheBody() {
+         open()
+         compose.onNodeWithText("Assigned to Alex").assertIsDisplayed()
+@@ -89,15 +119,15 @@ class GriipBuddySupportUiTest {
+         compose.onNodeWithText("Important  1").performClick()
+         compose.onNodeWithText("Fixture Customer").performClick()
+         awaitText("Sam")
+-        compose.onNodeWithText("Seen by customer").assertIsDisplayed()
+-        compose.onNodeWithText("Delivered").assertIsDisplayed()
++        compose.onNodeWithContentDescription("Seen by customer").assertIsDisplayed()
++        compose.onNodeWithContentDescription("Delivered").assertIsDisplayed()
+         compose.onNodeWithText("Assigned to Alex").assertIsDisplayed()
+         compose.onNodeWithText("Assign").assertDoesNotExist()
+         compose.mainClock.advanceTimeBy(800)
+         compose.waitUntil(5_000) { reads.isNotEmpty() }
+         assertEquals(listOf("""{"messageId":"customer"}"""), reads.toList())
+         compose.onNode(hasSetTextAction()).performTextInput("My answer")
+-        compose.onNodeWithText("Send").performClick()
++        compose.onNodeWithContentDescription("Send").performClick()
+         awaitText("Jamie")
+         compose.onNodeWithText("Assigned to Alex").assertIsDisplayed()
+         val reply = GriipJson.parseToJsonElement(actions.single()).jsonObject

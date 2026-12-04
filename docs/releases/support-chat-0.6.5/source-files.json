@@ -1,0 +1,58 @@
+{
+  "android/app/build.gradle.kts": {
+    "before": "3b18c90b211cfaa10b3b11c0868d896169f5f7c1e2bef875d5650d7524c1c253",
+    "after": "584f91cc5058385a5a0cf712da4a912eb686eb15d98b3d4dc29e05c57550e0de"
+  },
+  "android/app/src/main/java/com/meldiq/android/data/api/ApiClient.kt": {
+    "before": "26e3d66394a0ec3c13f4189e64d048e31db4e05c27726c4ed6a4d636ca7e9e52",
+    "after": "d1db153fd1f80f994085d7904f9b16bd3423e258bbe03d1b47eb95628a4727a2"
+  },
+  "android/app/src/main/java/com/meldiq/android/data/api/GriipBuddySupportApi.kt": {
+    "before": "7ff05dbf056336bbc4b31abb7b5139f4fe6824fb7bb0b85676d0a9397af30dae",
+    "after": "ebbfc1548c8be56dc043d430a76f768d14651b7eb0469d80e95fe974f0429282"
+  },
+  "android/app/src/main/java/com/meldiq/android/ui/screens/support/GriipBuddySupportScreen.kt": {
+    "before": "9f49095dd765d719dbc262d115c65294b7d912e5fea21bf44b7c0d00c2e55ca7",
+    "after": "e034f8de46d39c075e109a5022486dc267482f38f4276a5ffd42ff3fe10461b9"
+  },
+  "android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMarkers.kt": {
+    "before": "94d504141401e3bfbe7ccf9ecacc7427a10f86c471cb0dd7566ee9c109cc6495",
+    "after": "11ba54337edff9423512a401474dae8c346fe306989921a3e417398f9249c778"
+  },
+  "android/app/src/main/java/com/meldiq/android/ui/AppRoot.kt": {
+    "before": "c8ddab584a89810d8199025d7300625bad53059edcfadbe330eeafb64d0b864a",
+    "after": "5c711a65776b611caf4e40cdbe0c0d367bbb12d6395934c83cc4412be47c71ae"
+  },
+  "android/app/src/main/java/com/meldiq/android/di/AppContainer.kt": {
+    "before": "aaf1a3c744a4c9ba835ab7faa8eb0854eac5cb3bcd14d48f5c1eef9ae8fa37a9",
+    "after": "a363c60ee2598c17559af87c165535ee7664e274ad43ceb17c1a96dc106b72ac"
+  },
+  "android/app/src/main/java/com/meldiq/android/service/WakeWorker.kt": {
+    "before": "4d1453155165e35d4adbee3b93da2411bf016267e9f0e4a666c3249d4a7d4985",
+    "after": "509fb00b157205f2d33e1519be5f974dec6bc78fad79480e3044ce3b8871c5c1"
+  },
+  "android/app/src/main/res/values/griipbuddy_support.xml": {
+    "before": "5e3f09a652f49e3c1f45417d396734f8c17229b0bb779fc8597b2e495ff63801",
+    "after": "acba1b61c1f0e7d66c9aad3161734e0a2910dcd6da91b05f3f0fa071c368db6d"
+  },
+  "android/app/src/main/res/values-bn/griipbuddy_support.xml": {
+    "before": "91b1b869aca60f4eefd5d54723b15dd10bbfb05622c539ca6e9deba2912a6f58",
+    "after": "649b4e5af313ea8c96651a89a3709d3af967f9e1d3ada967d5bdeeb364c62a88"
+  },
+  "android/app/src/test/java/com/meldiq/android/data/api/GriipBuddySupportApiTest.kt": {
+    "before": "4d4179d3dfc682710962e0df5eaa8dcc716509ebeda7121c38ab993680cddc81",
+    "after": "57ec64af23b6cd62f2f93d3939b2f8660adb13f2bfc205a5eb602340a38c6c98"
+  },
+  "android/app/src/test/java/com/meldiq/android/ui/screens/support/GriipBuddySupportUiTest.kt": {
+    "before": "467b99d6ee5b6aa0f81edbe1a33713dd66cdb1ce004d1ba81064bf9b08f3e28e",
+    "after": "c2ef2b74800d7c1e3afcddc10985f451b5fa8440802df7ddef07f8cdbbb599b8"
+  },
+  "android/app/src/main/java/com/meldiq/android/notify/SupportNotifications.kt": {
+    "before": null,
+    "after": "2f38fe3d69aee022c4a354faf9327486e94a3c75ed0d5479d087d997f12a34e5"
+  },
+  "android/app/src/main/java/com/meldiq/android/ui/screens/support/SupportMedia.kt": {
+    "before": null,
+    "after": "7241b3ddf2ba23187ea22100632cb1054f01b1ef52d1241c6ea979f451088eb0"
+  }
+}
